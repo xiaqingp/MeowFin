@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+meowfin/data/*.json
+meowfin/data/
+data/cache/
+ai-hedge-fund-inspect/
+meowfin-value-prototype/
