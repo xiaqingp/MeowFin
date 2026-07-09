@@ -23,7 +23,7 @@
 | M10 - Analysis Quality Without New News Providers | Improve Chinese summaries and evidence-to-judgment quality without expanding news ingestion | Completed | Prompt/normalization/UI tests plus full milestone regression passed |
 | M11 - Data And Profile Reliability | Make profile/ticker/company metadata predictable and honest | Completed | Profile normalization/API/frontend tests plus full regression passed |
 | M12 - Persistence And Data Hygiene | Move durable business state to SQLite while keeping raw cache file-backed | Completed | DB-first persistence tests plus full regression passed |
-| M13 - Backend Modularization | Split the large backend into tested modules without product behavior changes | Approved, not started | Planned |
+| M13 - Backend Modularization | Split the large backend into tested modules without product behavior changes | In progress | Persistence module extracted; full regression passed |
 | M14 - Auto Review And Historical Memory | Design automatic recap/update later | Deferred | Explicitly postponed |
 
 ## Milestone Details
@@ -371,7 +371,7 @@
 - Goal: Split the oversized prototype backend into modules while preserving behavior.
 - Scope: valuation, sources/news, generation/profile, persistence, API/server boundaries.
 - Out of scope: Product behavior changes.
-- Status: Approved, not started.
+- Status: In progress.
 - Acceptance criteria:
   - Existing tests pass before and after each extraction.
   - Public API behavior remains compatible.
@@ -383,12 +383,19 @@
 | --- | --- | --- | --- | --- |
 | T1 | Extract valuation helpers into a valuation module | Not started | Existing valuation tests | Pending |
 | T2 | Extract generation/profile helpers | Not started | Codex mock/profile tests | Pending |
-| T3 | Extract persistence/watchlist/report storage helpers | Not started | Persistence tests | Pending |
+| T3 | Extract persistence/watchlist/report storage helpers | Completed | Persistence tests | Passed |
 | T4 | Keep API handler thin after extractions | Not started | API smoke tests | Pending |
 
 #### Delivery Notes
 
 - This is an engineering cleanup milestone, not a feature milestone.
+- First extraction completed:
+  - Added `meowfin/persistence.py` for SQLite schema, watchlist, profile, latest report, and report history storage.
+  - `meowfin/app.py` now keeps compatibility wrapper functions but delegates DB work to `persistence.py`.
+  - Product behavior is unchanged; legacy JSON fallback remains in `app.py`.
+- Verification run on 2026-07-09:
+  - `python -m unittest tests.test_meowfin_milestones` -> 42 tests passed, 1 skipped.
+  - `python -m py_compile meowfin\app.py meowfin\sources.py meowfin\persistence.py` -> passed.
 
 ### M14 - Auto Review And Historical Memory
 

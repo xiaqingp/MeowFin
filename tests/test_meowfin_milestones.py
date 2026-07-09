@@ -13,6 +13,26 @@ from app import build_local_cli_env, build_memo_context, build_memo_prompt, buil
 from sources import build_sources, google_sources, rank_source_candidates, source_item
 
 
+class MeowFinPersistenceModuleTests(unittest.TestCase):
+    def test_persistence_module_owns_sqlite_business_state(self):
+        import persistence
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db_path = Path(tmp) / "meowfin.db"
+            persistence.init_db(db_path)
+            self.assertEqual(persistence.save_watchlist(db_path, ["MU", "AAPL", "MU"]), ["MU", "AAPL"])
+            self.assertEqual(persistence.load_watchlist(db_path), ["MU", "AAPL"])
+
+            profile = {"ticker": "MU", "company_name": "Micron Technology, Inc.", "profile_status": "ready", "supported": True}
+            persistence.save_profile(db_path, profile)
+            self.assertEqual(persistence.load_profile(db_path, "MU")["company_name"], "Micron Technology, Inc.")
+
+            report = {"ticker": "MU", "generated_at": "now", "valuation": {"value_status": "watchlist"}, "value_analysis": {"ok": True}}
+            persistence.save_report_record(db_path, report)
+            self.assertEqual(persistence.load_latest_report(db_path, "MU")["valuation"]["value_status"], "watchlist")
+            self.assertEqual(persistence.load_latest_report_record(db_path, "MU")["ticker"], "MU")
+
+
 class MeowFinMilestoneTests(unittest.TestCase):
     def with_temp_db(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

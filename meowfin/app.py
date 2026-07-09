@@ -6,7 +6,6 @@ import math
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -18,6 +17,7 @@ from urllib.error import URLError
 from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 
+import persistence
 from sources import build_sources, rank_source_candidates, select_included_sources, source_item
 
 ROOT = Path(__file__).resolve().parent
@@ -112,117 +112,16 @@ def write_cache(name: str, data: dict) -> dict:
     return data
 
 
-def _json_dumps(data: dict | list) -> str:
-    return json.dumps(data, ensure_ascii=False)
-
-
-def _json_loads(raw: str | bytes | None) -> dict | list | None:
-    if raw is None:
-        return None
-    try:
-        return json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        return None
-
-
 def init_db() -> None:
-    APP_CACHE.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS reports (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT NOT NULL,
-                generated_at TEXT NOT NULL,
-                offline_status TEXT NOT NULL,
-                report_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_reports_ticker_id ON reports(ticker, id)")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS latest_reports (
-                ticker TEXT PRIMARY KEY,
-                generated_at TEXT NOT NULL,
-                offline_status TEXT NOT NULL,
-                report_json TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS watchlist (
-                ticker TEXT PRIMARY KEY,
-                position INTEGER NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_active_position ON watchlist(active, position)")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS profiles (
-                ticker TEXT PRIMARY KEY,
-                profile_json TEXT NOT NULL,
-                profile_status TEXT NOT NULL,
-                supported INTEGER NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
+    persistence.init_db(DB_PATH)
 
 
 def save_report_record(report: dict) -> None:
-    init_db()
-    status = "ready" if report.get("value_analysis", {}).get("ok") else "analysis_missing"
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            "INSERT INTO reports(ticker, generated_at, offline_status, report_json, created_at) VALUES (?, ?, ?, ?, ?)",
-            (
-                report["ticker"],
-                report.get("generated_at") or now_iso(),
-                status,
-                json.dumps(report, ensure_ascii=False),
-                now_iso(),
-            ),
-        )
-        conn.execute(
-            """
-            INSERT INTO latest_reports(ticker, generated_at, offline_status, report_json, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(ticker) DO UPDATE SET
-                generated_at = excluded.generated_at,
-                offline_status = excluded.offline_status,
-                report_json = excluded.report_json,
-                updated_at = excluded.updated_at
-            """,
-            (
-                report["ticker"].upper(),
-                report.get("generated_at") or now_iso(),
-                status,
-                json.dumps(report, ensure_ascii=False),
-                now_iso(),
-            ),
-        )
+    persistence.save_report_record(DB_PATH, report)
 
 
 def load_latest_report_record(ticker: str) -> dict | None:
-    init_db()
-    with sqlite3.connect(DB_PATH) as conn:
-        row = conn.execute(
-            "SELECT report_json FROM reports WHERE ticker = ? ORDER BY id DESC LIMIT 1",
-            (ticker.upper(),),
-        ).fetchone()
-    if not row:
-        return None
-    try:
-        return json.loads(row[0])
-    except json.JSONDecodeError:
-        return None
+    return persistence.load_latest_report_record(DB_PATH, ticker)
 
 
 def load_legacy_latest_report(ticker: str, ttl: int = REPORT_TTL_SECONDS) -> dict | None:
@@ -230,16 +129,9 @@ def load_legacy_latest_report(ticker: str, ttl: int = REPORT_TTL_SECONDS) -> dic
 
 
 def load_latest_report(ticker: str) -> dict | None:
-    init_db()
-    with sqlite3.connect(DB_PATH) as conn:
-        row = conn.execute(
-            "SELECT report_json FROM latest_reports WHERE ticker = ?",
-            (ticker.upper(),),
-        ).fetchone()
-    if row:
-        parsed = _json_loads(row[0])
-        if isinstance(parsed, dict):
-            return parsed
+    latest = persistence.load_latest_report(DB_PATH, ticker)
+    if latest:
+        return latest
     legacy = load_legacy_latest_report(ticker)
     if legacy:
         return legacy
@@ -255,11 +147,9 @@ def load_watchlist(path: Path | None = None) -> list[str]:
         except json.JSONDecodeError:
             return WATCHLIST[:]
         return [str(item).upper() for item in items if str(item).strip()]
-    init_db()
-    with sqlite3.connect(DB_PATH) as conn:
-        rows = conn.execute("SELECT ticker FROM watchlist WHERE active = 1 ORDER BY position, ticker").fetchall()
-    if rows:
-        return [row[0] for row in rows]
+    items = persistence.load_watchlist(DB_PATH)
+    if items:
+        return items
     legacy_path = WATCHLIST_PATH
     if not legacy_path.exists():
         return WATCHLIST[:]
@@ -271,28 +161,9 @@ def load_watchlist(path: Path | None = None) -> list[str]:
 
 
 def save_watchlist(items: list[str], path: Path | None = None) -> list[str]:
-    cleaned = []
-    for item in items:
-        ticker = str(item).upper().strip()
-        if ticker and ticker not in cleaned:
-            cleaned.append(ticker)
+    cleaned = persistence.clean_watchlist(items)
     if path is None:
-        init_db()
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("UPDATE watchlist SET active = 0, updated_at = ?", (now_iso(),))
-            for position, ticker in enumerate(cleaned):
-                conn.execute(
-                    """
-                    INSERT INTO watchlist(ticker, position, active, updated_at)
-                    VALUES (?, ?, 1, ?)
-                    ON CONFLICT(ticker) DO UPDATE SET
-                        position = excluded.position,
-                        active = 1,
-                        updated_at = excluded.updated_at
-                    """,
-                    (ticker, position, now_iso()),
-                )
-        return cleaned
+        return persistence.save_watchlist(DB_PATH, cleaned)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
     return cleaned
@@ -1686,13 +1557,9 @@ def normalize_profile_seed(ticker: str, company_name: str, profile: dict) -> dic
 
 def read_profile_seed(ticker: str, path: Path | None = None) -> dict | None:
     if path is None:
-        init_db()
-        with sqlite3.connect(DB_PATH) as conn:
-            row = conn.execute("SELECT profile_json FROM profiles WHERE ticker = ?", (ticker.upper(),)).fetchone()
-        if row:
-            parsed = _json_loads(row[0])
-            if isinstance(parsed, dict):
-                return normalize_profile_seed(ticker, parsed.get("company_name") or ticker.upper(), parsed)
+        persisted = persistence.load_profile(DB_PATH, ticker)
+        if persisted:
+            return normalize_profile_seed(ticker, persisted.get("company_name") or ticker.upper(), persisted)
         path = profile_path(ticker)
     if not path.exists():
         return None
@@ -1706,26 +1573,7 @@ def read_profile_seed(ticker: str, path: Path | None = None) -> dict | None:
 def write_profile_seed(profile: dict, path: Path | None = None) -> dict:
     normalized = normalize_profile_seed(profile.get("ticker") or "", profile.get("company_name") or "", profile)
     if path is None:
-        init_db()
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute(
-                """
-                INSERT INTO profiles(ticker, profile_json, profile_status, supported, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(ticker) DO UPDATE SET
-                    profile_json = excluded.profile_json,
-                    profile_status = excluded.profile_status,
-                    supported = excluded.supported,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    normalized["ticker"],
-                    json.dumps(normalized, ensure_ascii=False),
-                    normalized.get("profile_status", "needs_review"),
-                    1 if normalized.get("supported", True) else 0,
-                    now_iso(),
-                ),
-            )
+        persistence.save_profile(DB_PATH, normalized)
         return normalized
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
