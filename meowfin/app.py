@@ -5,9 +5,7 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
-import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -17,7 +15,10 @@ from urllib.error import URLError
 from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 
+import api_endpoints
+import generation
 import persistence
+import valuation_engine
 from sources import build_sources, rank_source_candidates, select_included_sources, source_item
 
 ROOT = Path(__file__).resolve().parent
@@ -1344,6 +1345,12 @@ def data_confidence(news: dict) -> dict:
         "body_read_sources": len(body_read),
     }
 
+
+build_metrics = valuation_engine.build_metrics
+valuation = valuation_engine.valuation
+enrich_valuation = valuation_engine.enrich_valuation
+
+
 def build_memo_context(report: dict) -> dict:
     evidence = []
     excluded = []
@@ -1420,81 +1427,16 @@ def build_memo_prompt(context: dict) -> str:
 
 
 def generate_codex_memo(report: dict, timeout: int = 180) -> dict:
-    codex = find_codex_executable()
-    if not codex:
-        return {"ok": False, "error": "codex executable not found. Run npm install -g @openai/codex and codex login."}
     context = build_memo_context(report)
     prompt = build_memo_prompt(context)
-    with tempfile.TemporaryDirectory(prefix="meowfin-codex-") as tmp:
-        tmp_path = Path(tmp)
-        prompt_path = tmp_path / "prompt.txt"
-        final_path = tmp_path / "last-message.txt"
-        stdout_path = tmp_path / "stdout.txt"
-        stderr_path = tmp_path / "stderr.txt"
-        prompt_path.write_text(prompt, encoding="utf-8")
-        cmd = [
-            codex,
-            "exec",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "--color",
-            "never",
-            "--ephemeral",
-            "--output-last-message",
-            str(final_path),
-            "-",
-        ]
-        env = build_local_cli_env()
-        try:
-            with prompt_path.open("r", encoding="utf-8") as stdin_handle, stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
-                proc = subprocess.run(
-                    cmd,
-                    stdin=stdin_handle,
-                    stdout=stdout_handle,
-                    stderr=stderr_handle,
-                    timeout=timeout,
-                    cwd=str(PROJECT_ROOT),
-                    env=env,
-                    text=True,
-                    shell=False,
-                    **popen_session_kwargs(),
-                )
-        except Exception as exc:
-            return {"ok": False, "error": f"Codex CLI start failed: {type(exc).__name__}: {exc}"}
-        stdout = read_text(stdout_path)
-        stderr = read_text(stderr_path)
-        final = read_text(final_path).strip()
-        if proc.returncode == 0 and final:
-            parsed = parse_json_object(final)
-            if parsed is None:
-                return {"ok": False, "error": "Codex CLI did not return valid JSON", "raw": final[:1200]}
-            return {"ok": True, "analysis": normalize_value_analysis(parsed, context), "command": cmd[:10]}
-        if "login" in stderr.lower() or "authentication" in stderr.lower() or "not authenticated" in stderr.lower():
-            reason = "Codex CLI login required"
-        elif proc.returncode != 0:
-            reason = f"Codex CLI exited with {proc.returncode}"
-        else:
-            reason = "Codex CLI returned no final message"
-        return {"ok": False, "error": f"{reason}. stderr={stderr[:800]} stdout={stdout[:400]}"}
+    result = run_codex_json_prompt(prompt, timeout=timeout, label="Codex CLI memo")
+    if not result.get("ok"):
+        return result
+    return {"ok": True, "analysis": normalize_value_analysis(result["data"], context), "command": result.get("command")}
 
 
 def parse_json_object(text: str) -> dict | None:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I | re.S).strip()
-    try:
-        value = json.loads(cleaned)
-    except json.JSONDecodeError:
-        start = cleaned.find("{")
-        end = cleaned.rfind("}")
-        if start < 0 or end <= start:
-            return None
-        try:
-            value = json.loads(cleaned[start:end + 1])
-        except json.JSONDecodeError:
-            return None
-    return value if isinstance(value, dict) else None
+    return generation.parse_json_object(text)
 
 
 def clean_profile_text(value: object, *, fallback: str = PROFILE_FIELD_MISSING) -> str:
@@ -1679,100 +1621,25 @@ def normalize_value_analysis(analysis: dict, context: dict) -> dict:
 
 
 def find_codex_executable() -> str | None:
-    npm_codex = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "npm" / "codex.cmd"
-    if npm_codex.exists():
-        return str(npm_codex)
-    return shutil.which("codex.cmd") or shutil.which("codex")
+    return generation.find_codex_executable()
 
 
 def build_local_cli_env() -> dict[str, str]:
-    safe_exact = {
-        "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE",
-        "NO_COLOR", "TERM", "CODEX_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR",
-        "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "HOMEDRIVE", "HOMEPATH",
-        "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC", "USERPROFILE",
-    }
-    sensitive = ("API_KEY", "AUTH_TOKEN", "ACCESS_TOKEN", "SECRET", "PASSWORD", "WEBHOOK", "AUTHORIZATION")
-    child = {}
-    for key, value in os.environ.items():
-        upper = key.upper()
-        if upper not in safe_exact and not upper.startswith("LC_"):
-            continue
-        if upper != "CODEX_HOME" and any(marker in upper for marker in sensitive):
-            continue
-        child[key] = value
-    extra_path = local_cli_path_entries()
-    if extra_path:
-        child["PATH"] = os.pathsep.join(extra_path + [child.get("PATH", "")])
-    return child
+    return generation.build_local_cli_env()
 
 
 def local_cli_path_entries() -> list[str]:
-    entries = []
-    for path in [
-        Path("C:/Program Files/nodejs"),
-        Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "npm",
-    ]:
-        if path.exists():
-            entries.append(str(path))
-    return entries
+    return generation.local_cli_path_entries()
 
 
 def run_codex_json_prompt(prompt: str, *, timeout: int, label: str = "Codex CLI") -> dict:
-    codex = find_codex_executable()
-    if not codex:
-        return {"ok": False, "error": "codex executable not found. Run npm install -g @openai/codex and codex login."}
-    with tempfile.TemporaryDirectory(prefix="meowfin-codex-") as tmp:
-        tmp_path = Path(tmp)
-        prompt_path = tmp_path / "prompt.txt"
-        final_path = tmp_path / "last-message.txt"
-        stdout_path = tmp_path / "stdout.txt"
-        stderr_path = tmp_path / "stderr.txt"
-        prompt_path.write_text(prompt, encoding="utf-8")
-        cmd = [
-            codex,
-            "exec",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "--color",
-            "never",
-            "--ephemeral",
-            "--output-last-message",
-            str(final_path),
-            "-",
-        ]
-        try:
-            with prompt_path.open("r", encoding="utf-8") as stdin_handle, stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
-                proc = subprocess.run(
-                    cmd,
-                    stdin=stdin_handle,
-                    stdout=stdout_handle,
-                    stderr=stderr_handle,
-                    timeout=timeout,
-                    cwd=str(PROJECT_ROOT),
-                    env=build_local_cli_env(),
-                    text=True,
-                    shell=False,
-                    **popen_session_kwargs(),
-                )
-        except Exception as exc:
-            return {"ok": False, "error": f"{label} start failed: {type(exc).__name__}: {exc}"}
-        stdout = read_text(stdout_path)
-        stderr = read_text(stderr_path)
-        final = read_text(final_path).strip()
-        if proc.returncode == 0 and final:
-            parsed = parse_json_object(final)
-            if parsed is None:
-                return {"ok": False, "error": f"{label} did not return valid JSON", "raw": final[:1200]}
-            return {"ok": True, "data": parsed, "command": cmd[:10]}
-        if "login" in stderr.lower() or "authentication" in stderr.lower() or "not authenticated" in stderr.lower():
-            reason = "Codex CLI login required"
-        elif proc.returncode != 0:
-            reason = f"Codex CLI exited with {proc.returncode}"
-        else:
-            reason = "Codex CLI returned no final message"
-        return {"ok": False, "error": f"{reason}. stderr={stderr[:800]} stdout={stdout[:400]}"}
+    return generation.run_codex_json_prompt(
+        prompt,
+        timeout=timeout,
+        label=label,
+        project_root=PROJECT_ROOT,
+        popen_session_kwargs=popen_session_kwargs,
+    )
 
 
 def generate_codex_profile_seed(ticker: str, company_name: str, timeout: int = 120) -> dict:
@@ -1826,13 +1693,6 @@ def popen_session_kwargs() -> dict:
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         return {"creationflags": flags} if flags else {}
     return {"start_new_session": True}
-
-
-def read_text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
 
 
 def attach_memo(report: dict, memo_generator=generate_codex_memo) -> dict:
@@ -2129,50 +1989,35 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def api_services(self) -> dict:
+        return {
+            "watchlist_items": watchlist_items,
+            "fetch_quote": fetch_quote,
+            "get_generation_job": get_generation_job,
+            "read_report_for_ui": read_report_for_ui,
+            "load_watchlist": load_watchlist,
+            "ensure_profile_seed": ensure_profile_seed,
+            "save_watchlist": save_watchlist,
+            "create_generation_job": create_generation_job,
+        }
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
-        if path == "/api/watchlist":
-            return self.send_json({"items": watchlist_items()})
-        if path.startswith("/api/quote/"):
-            return self.send_json(fetch_quote(path.rsplit("/", 1)[-1]))
-        if path.startswith("/api/memo/"):
-            return self.send_json({"error": "Codex CLI generation is offline-only. Run python meowfin/app.py --generate TICKER."}, 405)
-        if path.startswith("/api/jobs/"):
-            job = get_generation_job(path.rsplit("/", 1)[-1])
-            return self.send_json(job or {"error": "job not found"}, 404 if not job else 200)
-        if path.startswith("/api/report/"):
-            report = read_report_for_ui(path.rsplit("/", 1)[-1])
-            return self.send_json(report, 404 if "error" in report else 200)
+        response = api_endpoints.handle_get(path, self.api_services())
+        if response:
+            data, status = response
+            return self.send_json(data, status)
         return super().do_GET()
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        if path.startswith("/api/watchlist/"):
-            ticker = path.rsplit("/", 1)[-1].upper()
-            items = load_watchlist()
-            profile = ensure_profile_seed(ticker)
-            if ticker not in items:
-                items.append(ticker)
-            return self.send_json({"items": save_watchlist(items), "profile": profile})
-        if path.startswith("/api/jobs/generate-all"):
-            items = load_watchlist()
-            if not items:
-                return self.send_json({"error": "watchlist is empty"}, 400)
-            return self.send_json(create_generation_job(items), 202)
-        if path.startswith("/api/jobs/generate/"):
-            ticker = path.rsplit("/", 1)[-1].upper()
-            return self.send_json(create_generation_job([ticker]), 202)
-        if path.startswith("/api/refresh/"):
-            return self.send_json({"error": "Refresh/generation is offline-only. Run python meowfin/app.py --generate TICKER."}, 405)
-        return self.send_json({"error": "not found"}, 404)
+        data, status = api_endpoints.handle_post(path, self.api_services())
+        return self.send_json(data, status)
 
     def do_DELETE(self) -> None:
         path = urlparse(self.path).path
-        if path.startswith("/api/watchlist/"):
-            ticker = path.rsplit("/", 1)[-1].upper()
-            items = [item for item in load_watchlist() if item != ticker]
-            return self.send_json({"items": save_watchlist(items)})
-        return self.send_json({"error": "not found"}, 404)
+        data, status = api_endpoints.handle_delete(path, self.api_services())
+        return self.send_json(data, status)
 
 
 def check() -> None:

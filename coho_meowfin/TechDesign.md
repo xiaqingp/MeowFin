@@ -18,6 +18,12 @@ MeowFin currently uses a lightweight Python stdlib backend and static HTML/CSS/J
   - Quote, SEC financials, valuation, report assembly, memo context, Codex CLI invocation, generation jobs, snapshots, and API compatibility wrappers.
 - Persistence: `meowfin/persistence.py`
   - SQLite schema, active watchlist, profile seeds, latest reports, and report history.
+- Valuation engine: `meowfin/valuation_engine.py`
+  - Financial metrics, five valuation models, valuation basis, price zones, and risk-adjusted valuation enrichment.
+- Generation helpers: `meowfin/generation.py`
+  - Codex CLI discovery, safe local CLI environment, JSON prompt execution, and JSON parsing.
+- API endpoints: `meowfin/api_endpoints.py`
+  - HTTP-independent API path dispatch for watchlist, quote, report, and generation-job endpoints.
 - Source registry: `meowfin/sources.py`
   - Generic source construction per ticker using profile, SEC, IR, Tavily, finance media, peers, and fallback evidence.
 - Frontend: `meowfin/static/index.html`, `meowfin/static/app.js`, `meowfin/static/styles.css`

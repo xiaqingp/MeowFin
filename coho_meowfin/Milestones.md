@@ -23,7 +23,7 @@
 | M10 - Analysis Quality Without New News Providers | Improve Chinese summaries and evidence-to-judgment quality without expanding news ingestion | Completed | Prompt/normalization/UI tests plus full milestone regression passed |
 | M11 - Data And Profile Reliability | Make profile/ticker/company metadata predictable and honest | Completed | Profile normalization/API/frontend tests plus full regression passed |
 | M12 - Persistence And Data Hygiene | Move durable business state to SQLite while keeping raw cache file-backed | Completed | DB-first persistence tests plus full regression passed |
-| M13 - Backend Modularization | Split the large backend into tested modules without product behavior changes | In progress | Persistence module extracted; full regression passed |
+| M13 - Backend Modularization | Split the large backend into tested modules without product behavior changes | Completed | Persistence, valuation, generation CLI, and API endpoint modules extracted; full regression passed |
 | M14 - Auto Review And Historical Memory | Design automatic recap/update later | Deferred | Explicitly postponed |
 
 ## Milestone Details
@@ -105,7 +105,7 @@
 - Goal: Make normal US tickers work without GOOGL-specific labels, news branches, or report branches.
 - Scope: SEC CIK lookup, generic profile labels, generic source construction, non-GOOGL reports for MU/AAPL/META.
 - Out of scope: Perfect support for unsupported/speculative/non-public tickers.
-- Status: In progress.
+- Status: Completed.
 - Acceptance criteria:
   - MU/AAPL/META show names, sector/industry, and non-empty evidence when sources are available.
   - Watchlist labels do not say "美股 ticker" except as a true fallback.
@@ -381,10 +381,10 @@
 
 | Task | Description | Status | Test plan | Test result |
 | --- | --- | --- | --- | --- |
-| T1 | Extract valuation helpers into a valuation module | Not started | Existing valuation tests | Pending |
-| T2 | Extract generation/profile helpers | Not started | Codex mock/profile tests | Pending |
+| T1 | Extract valuation helpers into a valuation module | Completed | Existing valuation tests | Passed |
+| T2 | Extract generation/profile helpers | Completed | Codex/local CLI tests | Passed |
 | T3 | Extract persistence/watchlist/report storage helpers | Completed | Persistence tests | Passed |
-| T4 | Keep API handler thin after extractions | Not started | API smoke tests | Pending |
+| T4 | Keep API handler thin after extractions | Completed | API endpoint tests | Passed |
 
 #### Delivery Notes
 
@@ -393,9 +393,14 @@
   - Added `meowfin/persistence.py` for SQLite schema, watchlist, profile, latest report, and report history storage.
   - `meowfin/app.py` now keeps compatibility wrapper functions but delegates DB work to `persistence.py`.
   - Product behavior is unchanged; legacy JSON fallback remains in `app.py`.
+- Remaining M13 extractions completed:
+  - Added `meowfin/valuation_engine.py` for metrics, valuation models, valuation basis, price zones, and valuation enrichment.
+  - Added `meowfin/generation.py` for Codex CLI discovery, safe local CLI environment, JSON prompt execution, and JSON parsing.
+  - Added `meowfin/api_endpoints.py` for API path dispatch so `Handler` is thinner and HTTP-independent endpoint behavior is testable.
 - Verification run on 2026-07-09:
-  - `python -m unittest tests.test_meowfin_milestones` -> 42 tests passed, 1 skipped.
-  - `python -m py_compile meowfin\app.py meowfin\sources.py meowfin\persistence.py` -> passed.
+  - `python -m unittest tests.test_meowfin_milestones` -> 46 tests passed, 1 skipped.
+  - `python -m py_compile meowfin\app.py meowfin\sources.py meowfin\persistence.py meowfin\valuation_engine.py meowfin\generation.py meowfin\api_endpoints.py` -> passed.
+  - `node --check meowfin\static\app.js` -> passed.
 
 ### M14 - Auto Review And Historical Memory
 

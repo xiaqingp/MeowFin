@@ -33,6 +33,48 @@ class MeowFinPersistenceModuleTests(unittest.TestCase):
             self.assertEqual(persistence.load_latest_report_record(db_path, "MU")["ticker"], "MU")
 
 
+class MeowFinValuationModuleTests(unittest.TestCase):
+    def test_app_valuation_delegates_to_valuation_engine_module(self):
+        import valuation_engine
+
+        self.assertIs(meowfin_app.valuation, valuation_engine.valuation)
+        self.assertIs(meowfin_app.build_metrics, valuation_engine.build_metrics)
+        self.assertIs(meowfin_app.enrich_valuation, valuation_engine.enrich_valuation)
+
+
+class MeowFinGenerationModuleTests(unittest.TestCase):
+    def test_app_local_cli_helpers_delegate_to_generation_module(self):
+        import generation
+
+        self.assertEqual(meowfin_app.find_codex_executable(), generation.find_codex_executable())
+        self.assertEqual(meowfin_app.local_cli_path_entries(), generation.local_cli_path_entries())
+        self.assertEqual(meowfin_app.parse_json_object("```json\n{\"ok\": true}\n```"), {"ok": True})
+
+
+class MeowFinApiEndpointModuleTests(unittest.TestCase):
+    def test_api_endpoint_module_dispatches_generate_all_empty_watchlist(self):
+        import api_endpoints
+
+        data, status = api_endpoints.handle_post("/api/jobs/generate-all", {
+            "load_watchlist": lambda: [],
+            "create_generation_job": lambda items: {"items": items},
+        })
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"], "watchlist is empty")
+
+    def test_api_endpoint_module_dispatches_report_reads(self):
+        import api_endpoints
+
+        data, status = api_endpoints.handle_get("/api/report/MU", {
+            "watchlist_items": lambda: [],
+            "fetch_quote": lambda ticker: {},
+            "get_generation_job": lambda job_id: None,
+            "read_report_for_ui": lambda ticker: {"ticker": ticker, "valuation": {}},
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(data["ticker"], "MU")
+
+
 class MeowFinMilestoneTests(unittest.TestCase):
     def with_temp_db(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -621,6 +663,7 @@ class MeowFinMilestoneTests(unittest.TestCase):
         html = (ROOT / "meowfin" / "static" / "index.html").read_text(encoding="utf-8")
         js = (ROOT / "meowfin" / "static" / "app.js").read_text(encoding="utf-8")
         py = (ROOT / "meowfin" / "app.py").read_text(encoding="utf-8")
+        api_py = (ROOT / "meowfin" / "api_endpoints.py").read_text(encoding="utf-8")
         self.assertIn("估值地图", html)
         self.assertIn("估值判断细节", html)
         self.assertIn("判断依据与资料变化", html)
@@ -651,9 +694,10 @@ class MeowFinMilestoneTests(unittest.TestCase):
         self.assertIn("sortByPublishedAt", js)
         self.assertIn("compactNumber", js)
         self.assertIn("statusClass", js)
-        self.assertIn("/api/jobs/generate/", py)
-        self.assertIn("/api/jobs/generate-all", py)
-        self.assertIn("create_generation_job", py)
+        self.assertIn("/api/jobs/generate/", api_py)
+        self.assertIn("/api/jobs/generate-all", api_py)
+        self.assertIn("create_generation_job", api_py)
+        self.assertIn("api_endpoints.handle_post", py)
         self.assertNotIn("/api/memo/", js)
         self.assertNotIn("/api/refresh/", js)
         self.assertNotIn('id="showGenerateCurrent"', html)
@@ -669,6 +713,7 @@ class MeowFinMilestoneTests(unittest.TestCase):
     def test_watchlist_supports_default_remove_without_deleting_history(self):
         js = (ROOT / "meowfin" / "static" / "app.js").read_text(encoding="utf-8")
         py = (ROOT / "meowfin" / "app.py").read_text(encoding="utf-8")
+        api_py = (ROOT / "meowfin" / "api_endpoints.py").read_text(encoding="utf-8")
         self.assertIn("remove-stock", js)
         self.assertIn("removeFromWatchlist", js)
         self.assertIn('method: "DELETE"', js)
@@ -676,9 +721,9 @@ class MeowFinMilestoneTests(unittest.TestCase):
         self.assertIn("没有选中个股", js)
         self.assertIn("生成全部前请先添加个股", js)
         self.assertIn("try {", js)
-        self.assertIn("items = load_watchlist()", py)
-        self.assertIn('"watchlist is empty"', py)
-        self.assertIn("create_generation_job(items)", py)
+        self.assertIn('"load_watchlist": load_watchlist', py)
+        self.assertIn('"watchlist is empty"', api_py)
+        self.assertIn('services["create_generation_job"](items)', api_py)
         self.assertNotIn("deleteReportHistory", js)
         self.assertNotIn("profile_path(ticker).unlink", py)
 
