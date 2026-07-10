@@ -154,6 +154,8 @@ Rules:
 
 The fundamental baseline constrains valuation parameters. It is not narrative attached after valuation has already been calculated.
 
+Production valuation paths must not use universal fixed growth rates, model multiples, scenario probabilities, maintenance-capex ratios, or buy-zone discounts. Each numeric assumption must come from the persisted filing baseline or a validated, source-backed current-evidence overlay. Missing assumptions make the affected model unavailable; they do not activate hidden defaults.
+
 Examples:
 
 | Fundamental evidence | Permitted valuation effect |

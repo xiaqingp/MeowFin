@@ -25,7 +25,7 @@
 | M12 - Persistence And Data Hygiene | Move durable business state to SQLite while keeping raw cache file-backed | Completed | DB-first persistence tests plus full regression passed |
 | M13 - Backend Modularization | Split the large backend into tested modules without product behavior changes | Completed | Persistence, valuation, generation CLI, and API endpoint modules extracted; full regression passed |
 | M14 - Auto Review And Historical Memory | Design automatic recap/update later | Deferred | Explicitly postponed |
-| M15 - Quarterly Fundamental Analysis | Turn each new 10-Q/10-K into a durable business-economics baseline that constrains valuation | Design approved | Implementation plan and test breakdown pending |
+| M15 - Quarterly Fundamental Analysis | Turn each new 10-Q/10-K into a durable business-economics baseline that constrains valuation | Plan drafted; approval pending | Detailed eight-task TDD plan written; implementation not started |
 
 ## Milestone Details
 
@@ -430,8 +430,9 @@
 - Goal: Add the business-understanding layer above raw financial metrics and below current valuation.
 - Scope: 10-Q/10-K triggers, structured filing facts, company-specific KPI model, historical comparison, management commitment tracking, Codex fundamental interpretation, Sankey money-flow diagram, valuation-assumption handoff, and purchase-guidance gates.
 - Out of scope: Automatic daily/biweekly review, paid data dependencies, unlicensed transcript scraping, position sizing, and technical analysis.
-- Status: Design approved; implementation plan pending.
+- Status: Product and page design approved; implementation plan drafted and awaiting approval.
 - Design: `docs/superpowers/specs/2026-07-09-quarterly-fundamental-analysis-design.md`.
+- Plan: `docs/superpowers/plans/2026-07-09-quarterly-fundamental-analysis.md`.
 - Acceptance criteria:
   - Each new accession produces at most one durable interpretation.
   - Q1-Q3 use 10-Q; Q4/annual uses 10-K.
@@ -449,8 +450,14 @@
 
 | Task | Description | Status | Test plan | Test result |
 | --- | --- | --- | --- | --- |
-| T1 | Write detailed implementation plan and migration sequence | Pending | User design/spec review | Pending |
-| T2 | Implement filing trigger, facts, history, interpretation, valuation handoff, persistence, and UI in approved phases | Not started | To be defined in implementation plan | Pending |
+| T1 | Persist filing packages and fundamental history | Pending approval | SQLite round-trip and accession-idempotency tests | Pending |
+| T2 | Detect and fetch the correct SEC filing | Pending approval | Filing selection, fiscal-period, provenance, and text-section tests | Pending |
+| T3 | Build structured facts, historical context, Q4 derivation, and Sankey data | Pending approval | Fact normalization, history-window, derivation, and reconciliation tests | Pending |
+| T4 | Generate and validate quarterly fundamental interpretations | Pending approval | Prompt, source-claim, enum, transcript-optional, and idempotency tests | Pending |
+| T5 | Replace hardcoded valuation assumptions with the fundamental contract | Pending approval | Explicit-assumption, veto, model-applicability, and source-scan tests | Pending |
+| T6 | Integrate baselines and current evidence overlays into reports and APIs | Pending approval | Pipeline, overlay, API, and frontend-no-generation tests | Pending |
+| T7 | Build the approved four-view company page | Pending approval | DOM contract, JavaScript syntax, responsive browser checks | Pending |
+| T8 | Run GOOGL/MU real filing smoke and document delivery | Pending approval | Full regression, real Codex generation, HTTP/browser smoke | Pending |
 
 #### Delivery Notes
 
@@ -466,3 +473,4 @@
 | 2026-07-08 | Added approved next-phase plan from user feedback | User approved planning update after noting feedback had not entered the plan | M9-M14 |
 | 2026-07-09 | Marked M8 as superseded by completed M13 | M13 replaced and delivered the earlier broad refactor placeholder | M8, M13 |
 | 2026-07-09 | Added approved quarterly fundamental-analysis design | User approved filing-triggered business interpretation, historical review, Sankey flow, and valuation handoff | M15 |
+| 2026-07-09 | Drafted M15 implementation plan and approved page architecture | User approved the four-view company page; detailed TDD tasks await plan approval | M15 |
