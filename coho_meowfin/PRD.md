@@ -76,6 +76,9 @@ The prior daily stock analysis product leaned toward trading signals, K-line int
 - Display source links next to source-backed financial and news claims where practical.
 - Format large numbers with `M`/`B` and comma separators.
 - Sort news by publication time.
+- Keep the watchlist overview as the home view and the left watchlist as the primary company selector.
+- Organize selected-company research into four views: Overview, Filing Interpretation, Valuation, and Evidence.
+- Default a selected company to Overview; place full filing analysis, model detail, and evidence in their owning views instead of stacking one long report.
 
 ### Data Requirements
 

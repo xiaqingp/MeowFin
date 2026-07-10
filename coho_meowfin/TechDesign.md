@@ -28,6 +28,7 @@ MeowFin currently uses a lightweight Python stdlib backend and static HTML/CSS/J
   - Generic source construction per ticker using profile, SEC, IR, Tavily, finance media, peers, and fallback evidence.
 - Frontend: `meowfin/static/index.html`, `meowfin/static/app.js`, `meowfin/static/styles.css`
   - Watchlist overview, selected stock report, value map, valuation basis, valuation model details, news/evidence sections, and manual generation controls.
+  - M15 reorganizes selected-stock rendering into Overview, Filing Interpretation, Valuation, and Evidence views while preserving the existing left watchlist and home overview.
 - Local data: `meowfin/data/`
   - SQLite is the source of truth for business state: active watchlist, profiles, latest reports, and report history.
   - Legacy JSON files remain readable as fallback for previously generated local data.
@@ -53,6 +54,8 @@ MeowFin currently uses a lightweight Python stdlib backend and static HTML/CSS/J
   - Converts source-backed fundamental conclusions into traceable changes to growth, margin, capital intensity, normalized earnings, model applicability, and confidence.
 - Presentation:
   - Adds the quarterly interpretation, historical comparison, valuation-assumption changes, and a reconciled Sankey diagram to the persisted report surface.
+  - Keeps Overview concise; Filing Interpretation owns filing history and Sankey; Valuation owns models and assumptions; Evidence owns source links and news.
+  - Tab changes are client-side render state only and never trigger Codex CLI.
 
 Planned stabilization keeps product behavior stable while improving boundaries:
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-- Product design approved by the user on 2026-07-09.
+- Product and page-architecture design approved by the user on 2026-07-09.
 - Implementation has not started.
 - This design strengthens the existing value-investing analysis without resuming automatic daily review.
 
@@ -199,6 +199,66 @@ Fundamental vetoes take priority. `data_insufficient`, `not_researchable`, or `t
 
 V1 does not provide portfolio position sizing or personalized asset-allocation advice.
 
+## Page Architecture
+
+The existing interaction model remains:
+
+- MeowFin brand opens the watchlist value overview.
+- Search adds a ticker to the persistent left watchlist.
+- Selecting a ticker opens that company's research detail.
+- Removing a ticker keeps historical business data but excludes it from future watchlist updates.
+
+The selected-company detail is reorganized from one long report into four stable views:
+
+### Overview
+
+This is the default selected-company view and should answer in one screen:
+
+- Is this a high-quality business worth long-term research?
+- Did the latest filing strengthen, weaken, or leave the thesis unchanged?
+- How reliable is the current valuation?
+- Where is the current price relative to the rational value range?
+- What is the current action and why?
+- Did post-filing evidence change the conclusion?
+
+The overview links into the other three views instead of duplicating all detail.
+
+### Filing Interpretation
+
+This view owns the latest 10-Q/10-K fundamental baseline:
+
+- filing-period selector and historical interpretations;
+- one-sentence fundamental conclusion;
+- strengthened, weakened, and unconfirmed changes;
+- business model and money-flow explanation;
+- Sankey diagram;
+- segment results and company-specific KPIs;
+- cost structure, capital intensity, and cash conversion;
+- management commitment fulfillment;
+- moat, risks, thesis-break conditions, and next verification items.
+
+### Valuation
+
+This view owns:
+
+- fair-value range and price-action zones;
+- filing-driven valuation-assumption changes;
+- expectations implied by the current market price;
+- all five model results, applicability, inputs, explanations, and sensitivity;
+- fundamental vetoes and uncertainty.
+
+### Evidence
+
+This view owns:
+
+- 10-Q/10-K and official IR materials;
+- original links and provenance for key financial claims;
+- source-health diagnostics;
+- included post-filing evidence in publication-time order;
+- excluded evidence and exclusion reasons without Chinese translation.
+
+The frontend continues to render persisted data. Switching views, selecting filing history, and refreshing quote fields must not invoke Codex CLI. On mobile, the left watchlist becomes an unframed top section and the four views remain horizontally scrollable tabs.
+
 ## Persistence
 
 SQLite stores:
@@ -238,6 +298,16 @@ Backend tests should cover:
 - valuation assumption provenance;
 - model applicability and fundamental vetoes;
 - frontend report reads that never call Codex CLI.
+
+Frontend tests should cover:
+
+- watchlist overview remains the home view;
+- selecting a ticker opens the Overview view by default;
+- the four selected-company views switch without generation calls;
+- Filing Interpretation renders the latest filing period, Sankey or insufficient-data state, and historical selector;
+- Valuation owns model details rather than duplicating them on Overview;
+- Evidence owns filing links, source health, included evidence, and excluded reasons;
+- mobile layout does not overlap or hide the selected-company navigation.
 
 Acceptance smoke tests should use at least Alphabet and Micron because their business economics and capital cycles are materially different. Each smoke report must preserve source links and explain why the latest filing did or did not change valuation assumptions.
 

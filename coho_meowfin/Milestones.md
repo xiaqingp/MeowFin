@@ -442,6 +442,8 @@
   - Sankey flows reconcile or render an explicit insufficient-data state.
   - Purchase guidance cannot bypass fundamental or data-quality vetoes.
   - Frontend report reads remain offline and never invoke Codex CLI.
+  - Selected-company UI has Overview, Filing Interpretation, Valuation, and Evidence views; the watchlist overview remains home.
+  - Filing and valuation details have one owning view instead of being duplicated throughout a single long report.
 
 #### Tasks
 
