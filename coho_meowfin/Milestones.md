@@ -5,7 +5,7 @@
 - Project: MeowFin
 - Approval: Approved by user on 2026-07-08
 - Last updated: 2026-07-09
-- Approved scope: M9-M13 current stabilization plan; M14 automatic review remains deferred
+- Approved scope: M9-M13 completed; M14 automatic review remains deferred; M15 product design approved and implementation plan pending
 
 ## Milestone Summary
 
@@ -18,13 +18,14 @@
 | M5 - Evidence And News | Credible evidence collection, inclusion/exclusion, Chinese summaries | In progress | Generic source tests exist; finance-media coverage still shallow |
 | M6 - Local Operations | Tailscale-ready server, manual generation, docs, scheduler later | Partially completed | Server runs on `0.0.0.0:8091`; firewall is outside app control |
 | M7 - Persistence And Review Memory | Durable analysis history and prior-vs-current review | Deferred | User explicitly deferred automatic review |
-| M8 - Refactor | Split prototype backend into maintainable modules | Not started | Planned |
+| M8 - Refactor | Split prototype backend into maintainable modules | Superseded by M13 | M13 completed the approved modularization scope |
 | M9 - Current Cleanup And Stabilization | Clean current product shell and remove misleading prototype leftovers | Completed | `python -m unittest tests.test_meowfin_milestones`; py/node syntax checks; HTTP smoke |
 | M10 - Analysis Quality Without New News Providers | Improve Chinese summaries and evidence-to-judgment quality without expanding news ingestion | Completed | Prompt/normalization/UI tests plus full milestone regression passed |
 | M11 - Data And Profile Reliability | Make profile/ticker/company metadata predictable and honest | Completed | Profile normalization/API/frontend tests plus full regression passed |
 | M12 - Persistence And Data Hygiene | Move durable business state to SQLite while keeping raw cache file-backed | Completed | DB-first persistence tests plus full regression passed |
 | M13 - Backend Modularization | Split the large backend into tested modules without product behavior changes | Completed | Persistence, valuation, generation CLI, and API endpoint modules extracted; full regression passed |
 | M14 - Auto Review And Historical Memory | Design automatic recap/update later | Deferred | Explicitly postponed |
+| M15 - Quarterly Fundamental Analysis | Turn each new 10-Q/10-K into a durable business-economics baseline that constrains valuation | Design approved | Implementation plan and test breakdown pending |
 
 ## Milestone Details
 
@@ -203,7 +204,7 @@
 - Goal: Split the growing prototype into maintainable backend modules.
 - Scope: Data providers, valuation service, source service, generation service, persistence service, API server.
 - Out of scope: Changing product behavior.
-- Status: Not started.
+- Status: Superseded by M13.
 - Acceptance criteria:
   - Behavior-preserving tests pass before and after split.
   - No product regression in GOOGL/MU/AAPL/META flows.
@@ -212,13 +213,14 @@
 
 | Task | Description | Status | Test plan | Test result |
 | --- | --- | --- | --- | --- |
-| T1 | Extract valuation module | Not started | Existing valuation tests | Pending |
-| T2 | Extract sources/news module boundaries further | Not started | Source tests | Pending |
-| T3 | Extract generation/profile service | Not started | Codex mock tests | Pending |
+| T1 | Extract valuation module | Superseded by M13 | Existing valuation tests | Passed under M13 |
+| T2 | Extract sources/news module boundaries further | Superseded by M13 | Source tests | Passed under M13 |
+| T3 | Extract generation/profile service | Superseded by M13 | Codex mock tests | Passed under M13 |
 
 #### Delivery Notes
 
-- Refactor should happen after current behavior is accepted, not as a product redesign blocker.
+- M8 was the original broad refactor placeholder. M13 replaced it with an approved, test-backed modularization scope and completed the relevant persistence, valuation, generation, and API boundary extractions.
+- No separate M8 implementation remains planned.
 
 ### M9 - Current Cleanup And Stabilization
 
@@ -371,7 +373,7 @@
 - Goal: Split the oversized prototype backend into modules while preserving behavior.
 - Scope: valuation, sources/news, generation/profile, persistence, API/server boundaries.
 - Out of scope: Product behavior changes.
-- Status: In progress.
+- Status: Completed.
 - Acceptance criteria:
   - Existing tests pass before and after each extraction.
   - Public API behavior remains compatible.
@@ -423,6 +425,36 @@
 
 - User explicitly said to discuss review later; do not implement automatic review until resumed.
 
+### M15 - Quarterly Fundamental Analysis
+
+- Goal: Add the business-understanding layer above raw financial metrics and below current valuation.
+- Scope: 10-Q/10-K triggers, structured filing facts, company-specific KPI model, historical comparison, management commitment tracking, Codex fundamental interpretation, Sankey money-flow diagram, valuation-assumption handoff, and purchase-guidance gates.
+- Out of scope: Automatic daily/biweekly review, paid data dependencies, unlicensed transcript scraping, position sizing, and technical analysis.
+- Status: Design approved; implementation plan pending.
+- Design: `docs/superpowers/specs/2026-07-09-quarterly-fundamental-analysis-design.md`.
+- Acceptance criteria:
+  - Each new accession produces at most one durable interpretation.
+  - Q1-Q3 use 10-Q; Q4/annual uses 10-K.
+  - The report explains where money comes from, the cost of sustaining growth, and future growth engines using company-specific evidence.
+  - Historical comparison covers eight quarters and three annual interpretations by default.
+  - Prior management commitments are evaluated against actual results.
+  - Every valuation-assumption change points to source-backed fundamental evidence.
+  - Sankey flows reconcile or render an explicit insufficient-data state.
+  - Purchase guidance cannot bypass fundamental or data-quality vetoes.
+  - Frontend report reads remain offline and never invoke Codex CLI.
+
+#### Tasks
+
+| Task | Description | Status | Test plan | Test result |
+| --- | --- | --- | --- | --- |
+| T1 | Write detailed implementation plan and migration sequence | Pending | User design/spec review | Pending |
+| T2 | Implement filing trigger, facts, history, interpretation, valuation handoff, persistence, and UI in approved phases | Not started | To be defined in implementation plan | Pending |
+
+#### Delivery Notes
+
+- Product design was approved through the visual brainstorming flow on 2026-07-09.
+- Do not start implementation until the written design is reviewed and the M15 implementation plan is approved.
+
 ## Change Log
 
 | Date | Change | Reason | Affected milestone/task |
@@ -430,3 +462,5 @@
 | 2026-07-08 | Created Coho milestone baseline | User started Coho after prototype implementation | All |
 | 2026-07-08 | Deferred automatic review and added default watchlist removal semantics | User asked to revisit review later and confirmed default remove should stop future updates | M1, M7 |
 | 2026-07-08 | Added approved next-phase plan from user feedback | User approved planning update after noting feedback had not entered the plan | M9-M14 |
+| 2026-07-09 | Marked M8 as superseded by completed M13 | M13 replaced and delivered the earlier broad refactor placeholder | M8, M13 |
+| 2026-07-09 | Added approved quarterly fundamental-analysis design | User approved filing-triggered business interpretation, historical review, Sankey flow, and valuation handoff | M15 |

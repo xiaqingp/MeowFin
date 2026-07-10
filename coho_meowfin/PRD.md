@@ -54,6 +54,11 @@ The prior daily stock analysis product leaned toward trading signals, K-line int
 - Resolve company profile for newly added tickers, preferably once through Codex CLI if public data is incomplete.
 - Fetch quotes frequently and separately from heavier report generation.
 - Build value reports from SEC financials, quote data, valuation models, profile data, and included evidence.
+- Generate one durable fundamental interpretation when a new 10-Q is filed for Q1-Q3 or a new 10-K is filed for Q4/annual results.
+- Use the latest filing interpretation as the fundamental baseline for later valuation runs instead of rereading the entire company history every time.
+- Combine a common business-economics framework with company-specific segments, KPIs, growth drivers, capital requirements, and competitive constraints.
+- Compare each filing with historical results, prior management guidance, and prior fundamental judgments.
+- Include a reconciled Sankey money-flow diagram when the filing provides sufficient data; never invent undisclosed segment costs or unreconciled flows.
 - Include only news/evidence with usable body or source content; excluded items need a reason, not a Chinese translation.
 - Select up to 10 included news/evidence items using a combined relevance score: recency, body quality, source type, company/industry/market relevance, and valuation impact.
 - Generate structured Chinese analysis offline and persist it.
@@ -80,6 +85,8 @@ The prior daily stock analysis product leaned toward trading signals, K-line int
 - Ticker quote refresh target: about every 60 seconds.
 - Heavy report/news/fundamental refresh: manual in current phase; later scheduler can refresh daily or periodic reports.
 - Store generated reports and prior snapshots locally for comparison.
+- Store filing interpretations, company-specific KPI observations, management commitments, and valuation-assumption changes as durable business state.
+- Default quarterly reasoning uses eight recent quarters and three recent 10-K interpretations; older history is retrieved for material regime changes.
 - Automatic review/recap is a future capability and should not be implemented until explicitly resumed.
 
 ### Operational Requirements
@@ -110,6 +117,9 @@ The prior daily stock analysis product leaned toward trading signals, K-line int
 | Defer automatic review | User wants current cleanup and watchlist behavior first | 2026-07-08 |
 | Default remove keeps history | Removing from watchlist should stop future updates without destroying past analysis | 2026-07-08 |
 | Do current stabilization before auto review | User approved cleanup, summary quality, profile/data reliability, data hygiene, and modularization first | 2026-07-08 |
+| Filing-triggered fundamental baseline | Business understanding should update once per official 10-Q/10-K and be reused by current valuation | 2026-07-09 |
+| Structured facts plus Codex reasoning | Numeric extraction and provenance must be deterministic; Codex explains business causality and durability | 2026-07-09 |
+| Company-specific analysis inside a common structure | Different companies require different operational KPIs without losing report consistency | 2026-07-09 |
 
 ## Open Questions
 
@@ -125,4 +135,7 @@ The prior daily stock analysis product leaned toward trading signals, K-line int
 - Removing a ticker removes it from the watchlist and excludes it from generate-all/future automatic updates while preserving historical local data.
 - Quotes update separately from heavy report generation.
 - Reports contain valuation ranges, valuation basis, multi-model valuation details, why-behind-the-conclusion, included/excluded evidence, and source links when available.
+- A new filing can produce a source-linked quarterly interpretation that explains business economics, historical changes, management credibility, and valuation-assumption changes.
+- The quarterly interpretation includes a reconciled Sankey diagram or an explicit insufficient-data state.
+- Purchase guidance distinguishes business quality, valuation reliability, and margin of safety; low price cannot override `data_insufficient`, `not_researchable`, or `thesis_broken`.
 - No K-line or trading signal language is used as the investment basis.

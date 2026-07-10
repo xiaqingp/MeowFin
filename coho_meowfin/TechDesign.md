@@ -35,6 +35,25 @@ MeowFin currently uses a lightweight Python stdlib backend and static HTML/CSS/J
 - Tests: `tests/test_meowfin_milestones.py`
   - Current regression suite for backend behavior and frontend structure.
 
+### Approved Quarterly Fundamental-analysis Extension
+
+- Filing monitor:
+  - Detects new 10-Q filings for Q1-Q3 and new 10-K filings for Q4/annual results.
+  - Uses SEC accession number plus fiscal period for idempotency.
+- Filing fact extraction:
+  - Produces structured financial, segment, MD&A, KPI, guidance, and provenance records.
+  - Reconciles periods, units, segment totals, and operating-expense flows before downstream use.
+- Historical review:
+  - Compares eight recent quarters and three recent annual interpretations by default.
+  - Tracks management commitments and fulfillment outcomes.
+- Fundamental interpretation:
+  - Uses Codex CLI after deterministic extraction to explain business economics, causal changes, durability, moat, and valuation implications in Chinese.
+  - Persists one current fundamental baseline while retaining every historical interpretation.
+- Valuation handoff:
+  - Converts source-backed fundamental conclusions into traceable changes to growth, margin, capital intensity, normalized earnings, model applicability, and confidence.
+- Presentation:
+  - Adds the quarterly interpretation, historical comparison, valuation-assumption changes, and a reconciled Sankey diagram to the persisted report surface.
+
 Planned stabilization keeps product behavior stable while improving boundaries:
 
 - Cleanup layer:
@@ -62,6 +81,17 @@ Planned stabilization keeps product behavior stable while improving boundaries:
   - `normalized_fair_value_range`, `conservative_floor_range`, `optimistic_value_range`, `price_zones`, `final_judgment`.
 - News/evidence:
   - `title`, `url`, `source`, `published_at`, `fetched_at`, `included`, `reason`, `summary`, `relevance_score`, `tags`.
+- Filing interpretation:
+  - `ticker`, `accession_number`, `form`, `fiscal_period`, `filed_at`, `status`, `source_documents`, `limitations`, `generated_at`.
+  - Structured facts retain `value`, `unit`, `period`, `source_url`, `source_section`, and fact type.
+- Fundamental baseline:
+  - Business model, segment economics, company-specific KPIs, normalized operating assumptions, moat status, thesis risks, and next verification items.
+- Management commitment:
+  - Original statement, period, metric or condition, expected timing, source, and outcome (`delivered`, `partially_delivered`, `missed`, `not_yet_testable`).
+- Valuation assumption change:
+  - Parameter, prior value or range, new value or range, evidence, classification, confidence, and affected valuation models.
+- Sankey flow:
+  - `source`, `target`, `value`, `unit`, `period`, and provenance; flows must reconcile before rendering.
 
 ### Persistence Source Of Truth
 
@@ -108,6 +138,9 @@ Planned stabilization keeps product behavior stable while improving boundaries:
 - Codex CLI timeout returns a timeout status and keeps deterministic report data.
 - Missing news source body excludes the item from analysis and records a reason.
 - Optional source failures are fail-open and recorded in source health/limitations.
+- Missing optional earnings-call transcripts do not block a filing interpretation.
+- Filing extraction or reconciliation failures block only unsupported claims, charts, or calculations and produce explicit limitations.
+- A filing is not marked complete until required extraction, reasoning, persistence, and validation succeed; retries are idempotent.
 
 ## Security and Privacy
 
@@ -158,6 +191,9 @@ Planned stabilization keeps product behavior stable while improving boundaries:
 | Modularize after behavior is stabilized | The current backend is large, but behavior must remain test-protected during extraction | 2026-07-08 |
 | Defer auto review | Current work should finish cleanup and reliability before recurring analysis logic | 2026-07-08 |
 | Use DB-first persistence for business state | Watchlist, profiles, latest reports, and history need queryable durable state before auto review | 2026-07-09 |
+| Generate fundamental baselines only from official filings | 10-Q/10-K provides the authoritative trigger and avoids duplicate earnings-release analysis | 2026-07-09 |
+| Keep transcript support optional and official-first | IR transcripts improve management analysis but are neither universally available nor required | 2026-07-09 |
+| Separate Sankey operating flows from cash conversion | Income-statement allocations must not falsely imply direct cash-flow causality | 2026-07-09 |
 
 ## Open Questions
 

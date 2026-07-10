@@ -76,3 +76,24 @@
 - Scope: Profile seed normalization, watchlist display, unsupported ticker reports.
 - Source: M11 implementation.
 - Usage: New profile paths should call `normalize_profile_seed()` and should not render raw `Unknown / Unknown` to the user.
+
+## 2026-07-09 - Quarterly fundamental baseline
+
+- Fact: Q1-Q3 fundamental interpretations are triggered by new 10-Q filings; Q4/annual interpretation is triggered by a new 10-K. Earnings releases do not independently create the durable baseline.
+- Scope: Future M15 filing analysis and valuation integration.
+- Source: User-approved product design.
+- Usage: Use the SEC accession number and fiscal period for idempotency; official IR transcripts and presentations are optional supporting evidence.
+
+## 2026-07-09 - Historical analysis window
+
+- Fact: Quarterly interpretation defaults to eight recent quarters and three recent 10-K interpretations, with older history retrieved only for a material regime change.
+- Scope: Future M15 context construction and token control.
+- Source: User-approved product design.
+- Usage: History establishes the normal state; current data is classified as structural, cyclical, one-time, or unconfirmed before it changes valuation assumptions.
+
+## 2026-07-09 - Sankey integrity
+
+- Fact: The quarterly report includes a Sankey view of segment revenue to total revenue and aggregate operating uses, plus a separate operating-cash-flow/CapEx/free-cash-flow strip.
+- Scope: Future M15 report generation and frontend rendering.
+- Source: User-approved product design.
+- Usage: Reconcile all flows, never invent undisclosed segment costs, and do not draw operating income as operating cash flow.
