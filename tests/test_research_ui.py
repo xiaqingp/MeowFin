@@ -22,6 +22,7 @@ class ResearchUiTests(unittest.TestCase):
         self.assertIn('id="financialArtifactMeta"', html)
         self.assertIn("artifact-status.partial", css)
         self.assertIn("artifact-source", css)
+        self.assertIn("if (initialTicker) { loadWatchlist(); loadCompany", script)
 
     def test_four_valuation_workbench_has_selector_and_detail_surfaces(self):
         html = (ROOT / "meowfin" / "static" / "index.html").read_text(encoding="utf-8")

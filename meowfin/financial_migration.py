@@ -108,6 +108,31 @@ def _canonicalize_saved_candidates(candidates):
     return normalized
 
 
+def _refresh_interpretation(db_path, ticker, packet, compiled, compilation_id):
+    interpretation = persistence.load_fundamental_interpretation(
+        db_path, ticker, packet["accession_number"]
+    )
+    if not interpretation:
+        return None
+    refreshed = {
+        **interpretation,
+        "schema_version": "fundamental-ui-v2",
+        "revenue_flow": compiled["revenue_flow"],
+        "cash_conversion": compiled["cash_conversion"],
+        "financial_metrics": compiled["financial_metrics"],
+        "artifact_statuses": {key: compiled[key]["status"] for key in ("revenue_flow", "cash_conversion", "financial_metrics")},
+        "coverage": compiled["coverage"],
+        "compiler": {"compiler_version": compiled["compiler_version"], "template_version": compiled["template_version"], "template_id": compiled["template_id"]},
+        "compilation_id": compilation_id,
+    }
+    persistence.save_fundamental_interpretation(
+        db_path,
+        refreshed,
+        update_latest=(compiled.get("facts_artifact") or {}).get("status") == "ready",
+    )
+    return refreshed
+
+
 def _recompile_saved_candidates(db_path, ticker, packet, profile, current):
     candidates = _canonicalize_saved_candidates(current.get("candidate_facts") or [])
     if not candidates:
@@ -133,23 +158,7 @@ def _recompile_saved_candidates(db_path, ticker, packet, profile, current):
             "candidate_facts": candidates, "packet": compiled, "validation": validation,
         },
     )
-    interpretation = persistence.load_fundamental_interpretation(db_path, ticker, packet["accession_number"])
-    if interpretation:
-        refreshed = {
-            **interpretation,
-            "revenue_flow": compiled["revenue_flow"],
-            "cash_conversion": compiled["cash_conversion"],
-            "financial_metrics": compiled["financial_metrics"],
-            "artifact_statuses": {key: compiled[key]["status"] for key in ("revenue_flow", "cash_conversion", "financial_metrics")},
-            "coverage": compiled["coverage"],
-            "compiler": {"compiler_version": compiled["compiler_version"], "template_version": compiled["template_version"], "template_id": compiled["template_id"]},
-            "compilation_id": saved["id"],
-        }
-        persistence.save_fundamental_interpretation(
-            db_path,
-            refreshed,
-            update_latest=(compiled.get("facts_artifact") or {}).get("status") == "ready",
-        )
+    _refresh_interpretation(db_path, ticker, packet, compiled, saved["id"])
     return saved
 
 
@@ -184,13 +193,17 @@ def migrate_active_watchlist(
             and current.get("compiler_version") == financial_compiler.COMPILER_VERSION
             and current.get("template_version") == TEMPLATE_VERSION
         ):
+            if (current.get("packet") or {}).get("facts_artifact"):
+                _refresh_interpretation(
+                    db_path, symbol, packet, current["packet"], current["id"]
+                )
             items.append(
                 {
                     "ticker": symbol,
                     "accession_number": packet.get("accession_number"),
                     "status": "reused",
                     "compilation_status": current.get("status"),
-                    "issue_codes": [],
+                    "issue_codes": [] if packet.get("filing_text") else ["raw_filing_unavailable"],
                 }
             )
             continue

@@ -86,6 +86,16 @@ class FinancialMigrationTests(unittest.TestCase):
 
         packet = self.packet("MU")
         persistence.save_filing_packet(self.db, packet)
+        compiled_packet = {
+            "compiler_version": financial_compiler.COMPILER_VERSION,
+            "template_version": TEMPLATE_VERSION,
+            "template_id": "standard_corporate",
+            "facts_artifact": {"status": "ready", "data": {}, "issues": []},
+            "revenue_flow": {"status": "partial", "data": {}, "issues": []},
+            "cash_conversion": {"status": "ready", "data": {}, "issues": []},
+            "financial_metrics": {"status": "ready", "data": {}, "issues": []},
+            "coverage": {},
+        }
         persistence.save_financial_compilation(
             self.db,
             {
@@ -96,9 +106,13 @@ class FinancialMigrationTests(unittest.TestCase):
                 "revision": 1,
                 "status": "ready",
                 "candidate_facts": [],
-                "packet": {},
+                "packet": compiled_packet,
                 "validation": {},
             },
+        )
+        persistence.save_fundamental_interpretation(
+            self.db,
+            {"ticker": "MU", "accession_number": "mu-new", "fiscal_period": "2026-Q2", "filed_at": "2026-07-10", "schema_version": "fundamental-ui-v1", "status": "ready"},
         )
 
         result = migrate_active_watchlist(
@@ -111,6 +125,10 @@ class FinancialMigrationTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["status"], "reused")
         self.assertEqual(
             len(persistence.financial_compilation_history(self.db, "MU", "mu-new")), 1
+        )
+        self.assertEqual(
+            persistence.load_latest_fundamental_baseline(self.db, "MU")["schema_version"],
+            "fundamental-ui-v2",
         )
 
     def test_stale_compiler_reuses_saved_candidates_without_codex(self):

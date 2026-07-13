@@ -300,5 +300,5 @@ $("generateLargeFiling").addEventListener("click", startLargeFilingGeneration);
 $("search").addEventListener("keydown", async event => { if (event.key !== "Enter") return; const ticker = event.target.value.trim().toUpperCase(); if (!ticker) return; await getJson(`/api/watchlist/${ticker}`, {method: "POST"}); event.target.value = ""; await loadWatchlist(); await loadCompany(ticker); });
 document.querySelectorAll(".company-tabs button").forEach(button => button.addEventListener("click", () => switchView(button.dataset.view)));
 const initialTicker = new URLSearchParams(window.location.search).get("ticker");
-if (initialTicker) loadCompany(initialTicker.toUpperCase()); else showHome();
+if (initialTicker) { loadWatchlist(); loadCompany(initialTicker.toUpperCase()); } else showHome();
 setInterval(refreshActiveQuote, 60_000);
