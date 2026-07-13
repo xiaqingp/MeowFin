@@ -11,6 +11,7 @@ FILING = {
     "fiscal_period": "2026-Q3",
 }
 TECH_PROFILE = {"sector": "Technology", "industry": "Semiconductors"}
+MU_FILING = {**FILING, "ticker": "MU"}
 
 
 def fact(
@@ -46,6 +47,30 @@ def sec_fact(concept, value, **kwargs):
 
 def codex_fact(concept, value, **kwargs):
     return fact(concept, value, source_kind="codex_candidate", **kwargs)
+
+
+def mu_candidates():
+    streams = [
+        ("DRAM", 31_328_000_000),
+        ("NAND", 9_943_000_000),
+        ("Other products", 185_000_000),
+    ]
+    facts = [
+        fact("revenue", value, dimensions={"product": name})
+        for name, value in streams
+    ]
+    return facts + [
+        fact("revenue", 41_456_000_000),
+        fact("cost_of_revenue", 6_400_000_000),
+        fact("research_and_development", 1_316_000_000),
+        fact("sales_and_marketing", 203_500_000),
+        fact("general_and_administrative", 203_500_000),
+        fact("operating_income", 33_333_000_000),
+    ]
+
+
+def mu_revenue_only_candidates():
+    return [item for item in mu_candidates() if item["concept"] == "revenue"]
 
 
 class FinancialCompilerTests(unittest.TestCase):
@@ -133,6 +158,80 @@ class FinancialCompilerTests(unittest.TestCase):
         self.assertTrue(
             any(issue["code"] == "identity_mismatch" for issue in packet["coverage"]["invalid"])
         )
+
+    def test_mu_revenue_streams_reconcile_and_percentage_is_recalculated(self):
+        packet = compile_financial_packet(MU_FILING, TECH_PROFILE, mu_candidates())
+        flow = packet["revenue_flow"]
+        self.assertEqual(flow["status"], "ready")
+        other = next(row for row in flow["data"]["sources"] if row["name"] == "Other products")
+        self.assertEqual(round(other["percentage"], 2), 0.45)
+        self.assertEqual(
+            sum(row["value"] for row in flow["data"]["sources"]),
+            41_456_000_000,
+        )
+        self.assertEqual(
+            sum(row["value"] for row in flow["data"]["uses"]),
+            41_456_000_000,
+        )
+
+    def test_missing_operating_uses_returns_partial_with_exact_dependencies(self):
+        packet = compile_financial_packet(
+            MU_FILING, TECH_PROFILE, mu_revenue_only_candidates()
+        )
+        self.assertEqual(packet["revenue_flow"]["status"], "partial")
+        self.assertGreater(len(packet["revenue_flow"]["data"]["sources"]), 0)
+        self.assertGreaterEqual(
+            {issue["field"] for issue in packet["revenue_flow"]["issues"]},
+            {"cost_of_revenue", "operating_income"},
+        )
+
+    def test_cash_conversion_uses_same_period_and_derives_percentages(self):
+        packet = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                fact("revenue", 100),
+                fact("net_income", 20),
+                fact("operating_cash_flow", 40),
+                fact("capex", 10),
+            ],
+        )
+        cash = packet["cash_conversion"]
+        self.assertEqual(cash["status"], "ready")
+        self.assertEqual(cash["data"]["free_cash_flow"], 30)
+        self.assertEqual(cash["data"]["capex_to_ocf_percent"], 25)
+        self.assertEqual(
+            cash["data"]["derivation"], "operating_cash_flow - capex"
+        )
+
+    def test_cash_conversion_does_not_mix_quarter_and_ytd(self):
+        packet = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                fact("revenue", 100),
+                fact("operating_cash_flow", 40, kind="ytd"),
+                fact("capex", 10, kind="quarter"),
+            ],
+        )
+        self.assertEqual(packet["cash_conversion"]["status"], "partial")
+        self.assertIsNone(packet["cash_conversion"]["data"]["free_cash_flow"])
+
+    def test_financial_metrics_are_derived_from_validated_values(self):
+        packet = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                fact("revenue", 100),
+                fact("cost_of_revenue", 40),
+                fact("operating_income", 30),
+                fact("net_income", 20),
+            ],
+        )
+        metrics = packet["financial_metrics"]
+        self.assertEqual(metrics["status"], "ready")
+        self.assertEqual(metrics["data"]["gross_margin_percent"], 60)
+        self.assertEqual(metrics["data"]["operating_margin_percent"], 30)
 
 
 if __name__ == "__main__":

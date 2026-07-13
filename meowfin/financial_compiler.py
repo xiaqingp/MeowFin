@@ -143,6 +143,207 @@ def _validate_identities(resolved):
     return issues
 
 
+def _same_group(fact, base):
+    return _identity_key(fact) == _identity_key(base)
+
+
+def _same_period(fact, base):
+    fact_period = fact.get("period") or {}
+    base_period = base.get("period") or {}
+    return (
+        fact_period.get("fiscal_period") == base_period.get("fiscal_period")
+        and fact_period.get("kind") == base_period.get("kind")
+    )
+
+
+def _find_fact(resolved, concept, base):
+    return next(
+        (
+            fact
+            for fact in resolved
+            if fact["concept"] == concept
+            and not (fact.get("dimensions") or {})
+            and _same_group(fact, base)
+        ),
+        None,
+    )
+
+
+def _row(fact, name, total):
+    return {
+        "name": name,
+        "concept": fact["concept"],
+        "value": fact["value"],
+        "unit": fact["unit"],
+        "percentage": fact["value"] / total * 100 if total else None,
+        "provenance": dict(fact.get("provenance") or {}),
+    }
+
+
+def _build_revenue_flow(template_id, resolved, facts):
+    if template_id == "unsupported_financial_template":
+        return artifact("unsupported_financial_template")
+    flow = template_for(template_id).get("revenue_flow")
+    if not flow:
+        return artifact("not_applicable")
+
+    total_fact = facts.get("revenue")
+    if template_id != "standard_corporate":
+        source_facts = [facts.get(concept) for concept in flow.get("sources", ())]
+        source_facts = [fact for fact in source_facts if fact]
+        if not total_fact and source_facts:
+            total_fact = max(source_facts, key=lambda fact: abs(fact["value"]))
+    if not total_fact:
+        return artifact(
+            "missing",
+            data={"total_revenue": None, "sources": [], "uses": []},
+            issues=[{"code": "missing_required_concept", "field": "revenue"}],
+        )
+
+    total = total_fact["value"]
+    tolerance = max(abs(total) * 0.01, 1.0)
+    issues = []
+    if template_id == "standard_corporate":
+        source_facts = [
+            fact
+            for fact in resolved
+            if fact["concept"] == "revenue"
+            and fact.get("dimensions")
+            and _same_period(fact, total_fact)
+        ]
+        sources = [
+            _row(fact, str(next(iter(fact["dimensions"].values()))), total)
+            for fact in source_facts
+        ]
+    else:
+        sources = [
+            _row(fact, fact["concept"], total)
+            for fact in source_facts
+            if _same_period(fact, total_fact)
+        ]
+
+    if not sources:
+        issues.append({"code": "missing_revenue_breakdown", "field": "revenue_streams"})
+    elif abs(sum(row["value"] for row in sources) - total) > tolerance:
+        issues.append(
+            {
+                "code": "source_reconciliation_failed",
+                "field": "revenue_streams",
+                "actual": sum(row["value"] for row in sources),
+                "expected": total,
+                "tolerance": tolerance,
+            }
+        )
+
+    uses = []
+    for concept in flow.get("uses", ()):
+        fact = _find_fact(resolved, concept, total_fact)
+        if fact:
+            uses.append(_row(fact, concept, total))
+        else:
+            issues.append({"code": "missing_required_concept", "field": concept})
+    if len(uses) == len(flow.get("uses", ())) and abs(sum(row["value"] for row in uses) - total) > tolerance:
+        issues.append(
+            {
+                "code": "use_reconciliation_failed",
+                "field": "operating_uses",
+                "actual": sum(row["value"] for row in uses),
+                "expected": total,
+                "tolerance": tolerance,
+            }
+        )
+
+    reconciliation_failed = any(issue["code"].endswith("reconciliation_failed") for issue in issues)
+    status = "invalid" if reconciliation_failed else "partial" if issues else "ready"
+    return artifact(
+        status,
+        data={
+            "total_revenue": total,
+            "unit": total_fact["unit"],
+            "sources": sources,
+            "uses": uses,
+            "tolerance": tolerance,
+            "total_provenance": dict(total_fact.get("provenance") or {}),
+        },
+        issues=issues,
+    )
+
+
+def _build_cash_conversion(resolved, filing):
+    groups = defaultdict(dict)
+    for fact in resolved:
+        if fact["concept"] in {"operating_cash_flow", "capex", "free_cash_flow"} and not fact.get("dimensions"):
+            groups[_identity_key(fact)][fact["concept"]] = fact
+    eligible = [
+        (group, facts)
+        for group, facts in groups.items()
+        if group[0] == filing.get("fiscal_period")
+    ]
+    if not eligible:
+        return artifact(
+            "missing",
+            data={"operating_cash_flow": None, "capex": None, "free_cash_flow": None},
+            issues=[
+                {"code": "missing_required_concept", "field": "operating_cash_flow"},
+                {"code": "missing_required_concept", "field": "capex"},
+            ],
+        )
+    _, facts = max(
+        eligible,
+        key=lambda item: sum(concept in item[1] for concept in ("operating_cash_flow", "capex")),
+    )
+    issues = [
+        {"code": "missing_required_concept", "field": concept}
+        for concept in ("operating_cash_flow", "capex")
+        if concept not in facts
+    ]
+    ocf = facts.get("operating_cash_flow")
+    capex = facts.get("capex")
+    fcf = facts.get("free_cash_flow")
+    data = {
+        "operating_cash_flow": ocf["value"] if ocf else None,
+        "capex": capex["value"] if capex else None,
+        "free_cash_flow": fcf["value"] if ocf and capex and fcf else None,
+        "capex_to_ocf_percent": capex["value"] / ocf["value"] * 100 if ocf and ocf["value"] and capex else None,
+        "derivation": "operating_cash_flow - capex",
+        "parent_facts": {
+            concept: dict(fact.get("provenance") or {})
+            for concept, fact in facts.items()
+            if concept in {"operating_cash_flow", "capex"}
+        },
+    }
+    return artifact("partial" if issues else "ready", data=data, issues=issues)
+
+
+def _build_financial_metrics(resolved, facts):
+    revenue = facts.get("revenue")
+    if not revenue or not revenue["value"]:
+        return artifact(
+            "missing",
+            data={},
+            issues=[{"code": "missing_required_concept", "field": "revenue"}],
+        )
+    metrics = {}
+    fields = {
+        "gross_margin_percent": "gross_profit",
+        "operating_margin_percent": "operating_income",
+        "net_margin_percent": "net_income",
+        "research_and_development_percent": "research_and_development",
+        "sales_and_marketing_percent": "sales_and_marketing",
+        "general_and_administrative_percent": "general_and_administrative",
+    }
+    for metric, concept in fields.items():
+        fact = _find_fact(resolved, concept, revenue)
+        metrics[metric] = fact["value"] / revenue["value"] * 100 if fact else None
+    required = ("gross_margin_percent", "operating_margin_percent")
+    issues = [
+        {"code": "missing_metric_input", "field": fields[metric]}
+        for metric in required
+        if metrics[metric] is None
+    ]
+    return artifact("partial" if issues else "ready", data=metrics, issues=issues)
+
+
 def compile_financial_packet(filing, profile, candidates):
     initial = resolve_facts(candidates)
     derived = _derive_candidates(filing, initial["resolved"])
@@ -181,6 +382,15 @@ def compile_financial_packet(filing, profile, candidates):
     else:
         facts_artifact = artifact("ready", data=facts)
 
+    revenue_flow = _build_revenue_flow(template_id, resolution["resolved"], facts)
+    cash_conversion = _build_cash_conversion(resolution["resolved"], filing)
+    financial_metrics = _build_financial_metrics(resolution["resolved"], facts)
+    coverage["artifacts"] = {
+        "revenue_flow": revenue_flow["issues"],
+        "cash_conversion": cash_conversion["issues"],
+        "financial_metrics": financial_metrics["issues"],
+    }
+
     return {
         "compiler_version": COMPILER_VERSION,
         "template_version": TEMPLATE_VERSION,
@@ -191,4 +401,7 @@ def compile_financial_packet(filing, profile, candidates):
         "alternate_candidates": resolution["alternates"],
         "facts_artifact": facts_artifact,
         "coverage": coverage,
+        "revenue_flow": revenue_flow,
+        "cash_conversion": cash_conversion,
+        "financial_metrics": financial_metrics,
     }
