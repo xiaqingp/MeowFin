@@ -31,6 +31,24 @@ class NewsIntelligenceTests(unittest.TestCase):
         self.assertNotIn("standalone_web_search", standard)
         self.assertIn("standalone_web_search", news)
 
+    def test_prompt_forbids_returning_sources_without_analyzed_events(self):
+        prompt = news_intelligence.build_news_intelligence_prompt({"ticker": "NVDA"})
+        self.assertIn("Put the complete event analysis inside every source record", prompt)
+        self.assertIn("chinese_summary", prompt)
+
+    def test_enriched_source_is_normalized_into_an_event(self):
+        payload = raw_news(body_read=False)
+        source = payload["sources"][0]
+        source.update(payload["events"][0])
+        payload["events"] = []
+
+        normalized = news_intelligence.normalize_news_intelligence(payload)
+
+        self.assertEqual(normalized["status"], "ready")
+        self.assertEqual(normalized["events"][0]["event_key"], "google-cloud-demand-2026-07")
+        self.assertEqual(normalized["events"][0]["source_urls"], [source["url"]])
+        self.assertEqual(normalized["events"][0]["evidence_access_state"], "codex_synthesized")
+
     def test_cli_diagnostic_keeps_the_error_tail_instead_of_the_prompt_header(self):
         stderr = "OpenAI Codex\nuser\n" + ("prompt " * 200) + "ERROR: Selected model is at capacity"
         excerpt = generation.diagnostic_excerpt(stderr, 120)
