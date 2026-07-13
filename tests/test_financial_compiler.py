@@ -1,6 +1,10 @@
 import unittest
 
-from meowfin.financial_compiler import compile_financial_packet, resolve_facts
+from meowfin.financial_compiler import (
+    compile_financial_packet,
+    compiled_valuation_inputs,
+    resolve_facts,
+)
 from meowfin.financial_contracts import normalize_candidate
 
 
@@ -232,6 +236,82 @@ class FinancialCompilerTests(unittest.TestCase):
         self.assertEqual(metrics["status"], "ready")
         self.assertEqual(metrics["data"]["gross_margin_percent"], 60)
         self.assertEqual(metrics["data"]["operating_margin_percent"], 30)
+
+    def test_valuation_inputs_use_validated_facts_and_market_quote(self):
+        compiled = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                fact("revenue", 100),
+                fact("net_income", 20),
+                fact("operating_cash_flow", 30),
+                fact("capex", 10),
+                fact("shareholder_equity", 60),
+            ],
+        )
+        inputs = compiled_valuation_inputs(
+            compiled,
+            {
+                "price": 10,
+                "shares": 5,
+                "market_cap": 50,
+                "source_refs": {
+                    "price": {"source": "Yahoo chart", "as_of": "2026-07-13"},
+                    "shares": {"source": "Yahoo quoteSummary", "as_of": "2026-07-13"},
+                },
+            },
+        )
+        self.assertEqual(inputs["revenue"], 100)
+        self.assertEqual(inputs["free_cash_flow"], 20)
+        self.assertEqual(inputs["price"], 10)
+        self.assertEqual(inputs["shares"], 5)
+        self.assertEqual(
+            inputs["source_refs"]["revenue"],
+            compiled["facts"]["revenue"]["provenance"],
+        )
+        self.assertEqual(inputs["source_refs"]["price"]["source"], "Yahoo chart")
+
+    def test_conflicted_fact_is_invalid_and_not_reintroduced_from_market_input(self):
+        compiled = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                fact("revenue", 100),
+                fact("net_income", 20),
+                fact("net_income", 30),
+            ],
+        )
+        result = compiled_valuation_inputs(
+            compiled,
+            {"price": 10, "shares": 5, "net_income": 999},
+        )
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("net_income", result["invalid_inputs"])
+        self.assertIsNone(result["net_income"])
+
+    def test_only_explicit_validated_period_facts_can_supply_ttm_values(self):
+        compiled = compile_financial_packet(
+            FILING, TECH_PROFILE, [fact("revenue", 100), fact("net_income", 20)]
+        )
+        result = compiled_valuation_inputs(
+            compiled,
+            {
+                "price": 10,
+                "shares": 5,
+                "ttm_net_income": 999,
+                "validated_period_facts": {
+                    "ttm_net_income": {
+                        "value": 80,
+                        "provenance": {"source": "validated SEC TTM bridge"},
+                    }
+                },
+            },
+        )
+        self.assertEqual(result["ttm_net_income"], 80)
+        self.assertEqual(
+            result["source_refs"]["ttm_net_income"]["source"],
+            "validated SEC TTM bridge",
+        )
 
 
 if __name__ == "__main__":

@@ -486,6 +486,7 @@ def fetch_market_stats(ticker: str) -> dict:
         "ebitda": None,
         "ev_to_ebitda": None,
         "market_cap": None,
+        "shares": None,
         "source": "Yahoo quoteSummary unavailable",
         "fetched_at": now_iso(),
     }
@@ -508,6 +509,7 @@ def fetch_market_stats(ticker: str) -> dict:
             "ebitda": ebitda,
             "ev_to_ebitda": None if ev_to_ebitda is None else round(ev_to_ebitda, 2),
             "market_cap": yahoo_raw_value(price.get("marketCap")),
+            "shares": yahoo_raw_value(key_stats.get("sharesOutstanding")),
             "source": "Yahoo quoteSummary",
             "fetched_at": now_iso(),
         }
@@ -1652,15 +1654,54 @@ def ensure_fundamental_baseline(ticker: str, *, force: bool = False, allow_large
     )
 
 
+def market_valuation_inputs(ticker: str) -> dict:
+    quote = fetch_quote(ticker)
+    stats = quote.get("market_stats") or {}
+    quote_ref = {"source": quote.get("source"), "as_of": quote.get("fetched_at")}
+    stats_ref = {"source": stats.get("source"), "as_of": stats.get("fetched_at")}
+    return {
+        "price": quote.get("price"),
+        "shares": stats.get("shares"),
+        "market_cap": stats.get("market_cap"),
+        "enterprise_value": stats.get("enterprise_value"),
+        "forward_pe": stats.get("forward_pe"),
+        "trailing_pe": stats.get("trailing_pe"),
+        "ebitda": stats.get("ebitda"),
+        "ev_to_ebitda": stats.get("ev_to_ebitda"),
+        "source": stats.get("source"),
+        "as_of": stats.get("fetched_at") or quote.get("fetched_at"),
+        "source_refs": {
+            "price": quote_ref,
+            **{
+                key: stats_ref
+                for key in (
+                    "shares",
+                    "market_cap",
+                    "enterprise_value",
+                    "forward_pe",
+                    "trailing_pe",
+                    "ebitda",
+                    "ev_to_ebitda",
+                )
+            },
+        },
+    }
+
+
 def ensure_first_baseline_valuation(ticker: str, *, runner=None) -> dict:
     ticker = ticker.upper()
     runner = runner or run_codex_json_prompt
     baseline = persistence.load_latest_fundamental_baseline(DB_PATH, ticker)
     if not baseline or baseline.get("status") != "ready":
         return {"status": "data_insufficient", "limitations": ["No ready fundamental baseline is available."]}
-    quote = fetch_quote(ticker)
-    fin = sec_financials(ticker) or {"values": {}}
-    inputs = valuation_engine.valuation_inputs(quote, fin)
+    compilation = persistence.latest_financial_compilation(
+        DB_PATH, ticker, baseline.get("accession_number")
+    )
+    if not compilation:
+        return {"status": "data_insufficient", "limitations": ["No validated financial compilation is available."]}
+    inputs = financial_compiler.compiled_valuation_inputs(
+        compilation.get("packet") or {}, market_valuation_inputs(ticker)
+    )
     baseline_for_valuation = {**baseline, "source_claims": fundamental_analysis.valuation_context_claims(baseline, inputs)}
     raw = runner(fundamental_analysis.build_first_baseline_valuation_prompt(baseline_for_valuation, inputs), timeout=180, label="Codex CLI first-baseline valuation")
     if not raw.get("ok"):
@@ -1712,11 +1753,24 @@ def ensure_filing_research_snapshots(ticker: str, *, allow_large_filing: bool = 
     cycle = research_store.open_cycle(DB_PATH, ticker, baseline["accession_number"], baseline["fiscal_period"])
     existing_one_a = research_store.latest_snapshot(DB_PATH, ticker, "1a")
     existing_one_b = research_store.latest_snapshot(DB_PATH, ticker, "1b")
-    if existing_one_a and existing_one_b and existing_one_a.get("cycle_id") == cycle["id"] and existing_one_b.get("cycle_id") == cycle["id"]:
+    versions_current = (
+        existing_one_a
+        and existing_one_b
+        and existing_one_a.get("prompt_version") == research_pipeline.PROMPT_1A
+        and existing_one_b.get("prompt_version") == research_pipeline.PROMPT_1B
+        and existing_one_a.get("model_version") == research_pipeline.MODEL_VERSION
+        and existing_one_b.get("model_version") == research_pipeline.MODEL_VERSION
+    )
+    if versions_current and existing_one_a.get("cycle_id") == cycle["id"] and existing_one_b.get("cycle_id") == cycle["id"]:
         return {"ticker": ticker, "status": "ready", "cycle": cycle, "one_a": existing_one_a, "one_b": existing_one_b, "reused": True}
-    quote = fetch_quote(ticker)
-    fin = sec_financials(ticker) or {"values": {}}
-    inputs = valuation_engine.valuation_inputs(quote, fin)
+    compilation = persistence.latest_financial_compilation(
+        DB_PATH, ticker, baseline.get("accession_number")
+    )
+    if not compilation:
+        return {"ticker": ticker, "status": "data_insufficient", "limitations": ["No validated financial compilation is available."]}
+    inputs = financial_compiler.compiled_valuation_inputs(
+        compilation.get("packet") or {}, market_valuation_inputs(ticker)
+    )
     context = {
         "filing": {key: baseline.get(key) for key in ("ticker", "accession_number", "form", "fiscal_period", "period_end", "filed_at")},
         "fundamental_conclusion": baseline.get("fundamental_conclusion"),

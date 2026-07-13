@@ -401,6 +401,7 @@ def normalize_business_interpretation(raw: dict, context: dict, compiled: dict) 
         "fiscal_period": filing.get("fiscal_period"),
         "period_end": filing.get("period_end"),
         "filed_at": filing.get("filed_at"),
+        "source_url": filing.get("source_url"),
         "generated_at": now_iso(),
         "status": "data_insufficient" if missing else "ready",
         "limitations": limitations,

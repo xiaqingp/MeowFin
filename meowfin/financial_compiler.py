@@ -405,3 +405,131 @@ def compile_financial_packet(filing, profile, candidates):
         "cash_conversion": cash_conversion,
         "financial_metrics": financial_metrics,
     }
+
+
+def compiled_valuation_inputs(compilation, market_inputs):
+    facts = compilation.get("facts") or {}
+    coverage = compilation.get("coverage") or {}
+    invalid_inputs = set()
+    for issue in [
+        *list(coverage.get("conflicts") or ()),
+        *list(coverage.get("invalid") or ()),
+    ]:
+        field = issue.get("field") if isinstance(issue, dict) else None
+        fact_key_value = issue.get("fact_key") if isinstance(issue, dict) else None
+        if not field and isinstance(fact_key_value, (list, tuple)) and fact_key_value:
+            field = fact_key_value[0]
+        if field:
+            invalid_inputs.add(str(field))
+
+    concept_map = {
+        "revenue": "revenue",
+        "net_income": "net_income",
+        "operating_cash_flow": "operating_cash_flow",
+        "capex": "capex",
+        "free_cash_flow": "free_cash_flow",
+        "shareholder_equity": "equity",
+        "total_debt": "debt",
+        "cash_and_equivalents": "cash",
+    }
+    output = {}
+    source_refs = {}
+    for concept, output_key in concept_map.items():
+        fact = facts.get(concept)
+        output[output_key] = None if concept in invalid_inputs or not fact else fact.get("value")
+        if fact and concept not in invalid_inputs:
+            source_refs[output_key] = dict(fact.get("provenance") or {})
+
+    market_keys = (
+        "price",
+        "shares",
+        "market_cap",
+        "enterprise_value",
+        "forward_pe",
+        "trailing_pe",
+        "ebitda",
+        "ev_to_ebitda",
+    )
+    market_refs = market_inputs.get("source_refs") or {}
+    default_market_ref = {
+        "source": market_inputs.get("source"),
+        "as_of": market_inputs.get("as_of"),
+    }
+    for key in market_keys:
+        output[key] = market_inputs.get(key)
+        if output[key] is not None:
+            source_refs[key] = dict(market_refs.get(key) or default_market_ref)
+
+    period_facts = market_inputs.get("validated_period_facts") or {}
+    for key in ("ttm_net_income", "ttm_ebitda"):
+        fact = period_facts.get(key) or {}
+        output[key] = fact.get("value") if isinstance(fact, dict) else None
+        if output[key] is not None:
+            source_refs[key] = dict(fact.get("provenance") or {})
+    if output.get("ebitda") is None and output.get("ttm_ebitda") is not None:
+        output["ebitda"] = output["ttm_ebitda"]
+        source_refs["ebitda"] = source_refs["ttm_ebitda"]
+
+    if output.get("market_cap") is None and output.get("price") is not None and output.get("shares") is not None:
+        output["market_cap"] = output["price"] * output["shares"]
+        source_refs["market_cap"] = {
+            "source_kind": "system_derivation",
+            "derivation": "price * shares",
+            "parent_refs": [source_refs.get("price"), source_refs.get("shares")],
+        }
+    if output.get("enterprise_value") is None and output.get("market_cap") is not None:
+        output["enterprise_value"] = output["market_cap"] + (output.get("debt") or 0) - (output.get("cash") or 0)
+        source_refs["enterprise_value"] = {
+            "source_kind": "system_derivation",
+            "derivation": "market_cap + debt - cash",
+            "parent_refs": [
+                source_refs.get("market_cap"),
+                source_refs.get("debt"),
+                source_refs.get("cash"),
+            ],
+        }
+    if output.get("eps") is None and output.get("net_income") is not None and output.get("shares") not in (None, 0):
+        output["eps"] = output["net_income"] / output["shares"]
+        source_refs["eps"] = {
+            "source_kind": "system_derivation",
+            "derivation": "net_income / shares",
+            "parent_refs": [source_refs.get("net_income"), source_refs.get("shares")],
+        }
+    if output.get("trailing_pe") is None and output.get("market_cap") is not None and output.get("ttm_net_income") not in (None, 0):
+        output["trailing_pe"] = round(output["market_cap"] / output["ttm_net_income"], 1)
+        source_refs["trailing_pe"] = {
+            "source_kind": "system_derivation",
+            "derivation": "market_cap / ttm_net_income",
+            "parent_refs": [source_refs.get("market_cap"), source_refs.get("ttm_net_income")],
+        }
+    if output.get("ev_to_ebitda") is None and output.get("enterprise_value") is not None and output.get("ebitda") not in (None, 0):
+        output["ev_to_ebitda"] = round(output["enterprise_value"] / output["ebitda"], 1)
+        source_refs["ev_to_ebitda"] = {
+            "source_kind": "system_derivation",
+            "derivation": "enterprise_value / ebitda",
+            "parent_refs": [source_refs.get("enterprise_value"), source_refs.get("ebitda")],
+        }
+
+    output.update(
+        {
+            "status": "partial" if invalid_inputs else "ready",
+            "invalid_inputs": sorted(invalid_inputs),
+            "missing_inputs": sorted(
+                key
+                for key in (
+                    "revenue",
+                    "net_income",
+                    "free_cash_flow",
+                    "equity",
+                    "shares",
+                    "price",
+                )
+                if output.get(key) is None
+            ),
+            "coverage": coverage,
+            "source_refs": source_refs,
+            "market_stats_source": market_inputs.get("source"),
+            "ttm_source": (source_refs.get("ttm_net_income") or {}).get("source"),
+        }
+    )
+    return output
