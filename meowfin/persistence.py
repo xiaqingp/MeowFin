@@ -321,7 +321,9 @@ def load_latest_filing_packet(db_path: Path, ticker: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def save_fundamental_interpretation(db_path: Path, interpretation: dict) -> dict:
+def save_fundamental_interpretation(
+    db_path: Path, interpretation: dict, *, update_latest: bool = True
+) -> dict:
     init_db(db_path)
     ticker = str(interpretation["ticker"]).upper()
     value = {**interpretation, "ticker": ticker}
@@ -334,11 +336,12 @@ def save_fundamental_interpretation(db_path: Path, interpretation: dict) -> dict
                interpretation_json=excluded.interpretation_json, generated_at=excluded.generated_at""",
             (ticker, value["accession_number"], value["fiscal_period"], value["filed_at"], json.dumps(value, ensure_ascii=False), generated_at),
         )
-        conn.execute(
-            """INSERT INTO latest_fundamental_baselines(ticker, accession_number, baseline_json, updated_at) VALUES (?, ?, ?, ?)
-               ON CONFLICT(ticker) DO UPDATE SET accession_number=excluded.accession_number, baseline_json=excluded.baseline_json, updated_at=excluded.updated_at""",
-            (ticker, value["accession_number"], json.dumps(value, ensure_ascii=False), now_iso()),
-        )
+        if update_latest:
+            conn.execute(
+                """INSERT INTO latest_fundamental_baselines(ticker, accession_number, baseline_json, updated_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(ticker) DO UPDATE SET accession_number=excluded.accession_number, baseline_json=excluded.baseline_json, updated_at=excluded.updated_at""",
+                (ticker, value["accession_number"], json.dumps(value, ensure_ascii=False), now_iso()),
+            )
     return value
 
 

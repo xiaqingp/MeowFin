@@ -122,6 +122,7 @@ class FinancialPipelineTests(unittest.TestCase):
             2,
         )
         self.assertEqual(result["schema_version"], "fundamental-ui-v2")
+        self.assertIsNotNone(persistence.load_latest_fundamental_baseline(self.db, "MU"))
 
     def test_pipeline_without_repair_makes_only_extraction_and_interpretation_calls(self):
         runner = SequenceRunner(

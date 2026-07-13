@@ -16,6 +16,10 @@ from urllib.error import URLError
 from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import api_endpoints
 import forecast_engine
 import generation
@@ -28,12 +32,11 @@ import research_store
 import runtime
 import sec_filings
 import valuation_engine
-from meowfin import financial_candidates, financial_compiler, filing_fact_prompts
+from meowfin import financial_candidates, financial_compiler, financial_migration, filing_fact_prompts
 from meowfin.financial_templates import TEMPLATE_VERSION
 from sources import build_sources, rank_source_candidates, select_included_sources, source_item
 
 ROOT = Path(__file__).resolve().parent
-PROJECT_ROOT = ROOT.parent
 STATIC = ROOT / "static"
 DATA = PROJECT_ROOT / "data"
 SEC_CACHE = DATA / "cache" / "sec_edgar"
@@ -1451,10 +1454,12 @@ def compile_filing_financials(
     runner,
     legacy: dict | None = None,
     allow_repair: bool = True,
+    db_path: Path | None = None,
 ) -> dict:
     ticker = ticker.upper()
+    target_db = db_path or DB_PATH
     packet = {**packet, "ticker": ticker}
-    persistence.save_filing_packet(DB_PATH, packet)
+    persistence.save_filing_packet(target_db, packet)
     filing = {
         key: packet.get(key)
         for key in (
@@ -1469,7 +1474,7 @@ def compile_filing_financials(
     }
     context = fundamental_analysis.build_fundamental_context(
         packet,
-        persistence.load_fundamental_history(DB_PATH, ticker, limit=16),
+        persistence.load_fundamental_history(target_db, ticker, limit=16),
         profile,
         [],
         {},
@@ -1497,12 +1502,12 @@ def compile_filing_financials(
         candidates.extend(financial_candidates.from_legacy_interpretation(legacy, filing))
 
     history = persistence.financial_compilation_history(
-        DB_PATH, ticker, packet["accession_number"]
+        target_db, ticker, packet["accession_number"]
     )
     revision = max((item["revision"] for item in history), default=0) + 1
     compiled = financial_compiler.compile_financial_packet(filing, profile, candidates)
     saved = persistence.save_financial_compilation(
-        DB_PATH,
+        target_db,
         {
             "ticker": ticker,
             "accession_number": packet["accession_number"],
@@ -1519,7 +1524,7 @@ def compile_filing_financials(
     issues = _compilation_issues(compiled)
     repair_attempted = False
     prior_repairs = persistence.filing_repair_runs(
-        DB_PATH, ticker, packet["accession_number"]
+        target_db, ticker, packet["accession_number"]
     )
     repair_evidence = _targeted_repair_evidence(packet, issues)
     if allow_repair and issues and repair_evidence and not prior_repairs:
@@ -1548,7 +1553,7 @@ def compile_filing_financials(
         else:
             repair_error = repair_raw.get("error", "Codex CLI filing fact repair failed")
         persistence.save_filing_repair_run(
-            DB_PATH,
+            target_db,
             {
                 "ticker": ticker,
                 "accession_number": packet["accession_number"],
@@ -1569,7 +1574,7 @@ def compile_filing_financials(
         compiled = financial_compiler.compile_financial_packet(filing, profile, candidates)
         revision += 1
         saved = persistence.save_financial_compilation(
-            DB_PATH,
+            target_db,
             {
                 "ticker": ticker,
                 "accession_number": packet["accession_number"],
@@ -1612,7 +1617,11 @@ def compile_filing_financials(
             "repair_attempted": repair_attempted,
         }
     )
-    persistence.save_fundamental_interpretation(DB_PATH, result)
+    persistence.save_fundamental_interpretation(
+        target_db,
+        result,
+        update_latest=(compiled.get("facts_artifact") or {}).get("status") == "ready",
+    )
     return result
 
 
@@ -2646,6 +2655,8 @@ def main() -> None:
     parser.add_argument("--generate-all", action="store_true", help="Offline-generate full cached value analysis for every watchlist ticker")
     parser.add_argument("--quarterly", help="Generate and persist 1a/1b filing research for a ticker")
     parser.add_argument("--weekly", help="Run one manual News Intelligence and 2a/2b research cycle")
+    parser.add_argument("--recompile-financials", help="Recompile stored financial artifacts for one ticker")
+    parser.add_argument("--migrate-financials", action="store_true", help="Migrate stored financial artifacts for active watchlist tickers")
     parser.add_argument("--scheduler", action="store_true", help="Run local watchlist generation loop")
     parser.add_argument("--scheduler-interval-hours", type=float, default=24.0)
     args = parser.parse_args()
@@ -2673,6 +2684,18 @@ def main() -> None:
         result = ensure_news_intelligence(args.weekly)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         if result.get("status") != "ready":
+            raise SystemExit(1)
+        return
+    if args.recompile_financials or args.migrate_financials:
+        result = financial_migration.migrate_active_watchlist(
+            DB_PATH,
+            runner=run_codex_json_prompt,
+            ticker=args.recompile_financials,
+            _compile=compile_filing_financials,
+            _profile_loader=company_profile,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("failed"):
             raise SystemExit(1)
         return
     if args.scheduler:
