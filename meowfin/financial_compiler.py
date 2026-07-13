@@ -4,7 +4,7 @@ from .financial_contracts import artifact, fact_key, normalize_candidate
 from .financial_templates import TEMPLATE_VERSION, classify_template, template_for
 
 
-COMPILER_VERSION = "financial_compiler@1.0.0"
+COMPILER_VERSION = "financial_compiler@1.1.0"
 AUTHORITY = {
     "sec_xbrl": 4,
     "filing_table": 3,
@@ -69,6 +69,8 @@ def _identity_key(fact):
     return (
         period.get("fiscal_period"),
         period.get("kind"),
+        period.get("start"),
+        period.get("end"),
         tuple(sorted((fact.get("dimensions") or {}).items())),
     )
 
@@ -132,12 +134,13 @@ def _validate_identities(resolved):
                     {
                         "code": "identity_mismatch",
                         "field": target,
+                        "concepts": [target, *parents],
                         "formula": formula,
                         "actual": actual,
                         "expected": expected,
                         "tolerance": tolerance,
-                        "period": {"fiscal_period": group[0], "kind": group[1]},
-                        "dimensions": dict(group[2]),
+                        "period": {"fiscal_period": group[0], "kind": group[1], "start": group[2], "end": group[3]},
+                        "dimensions": dict(group[4]),
                     }
                 )
     return issues
@@ -150,10 +153,59 @@ def _same_group(fact, base):
 def _same_period(fact, base):
     fact_period = fact.get("period") or {}
     base_period = base.get("period") or {}
-    return (
-        fact_period.get("fiscal_period") == base_period.get("fiscal_period")
-        and fact_period.get("kind") == base_period.get("kind")
-    )
+    if fact_period.get("fiscal_period") != base_period.get("fiscal_period"):
+        return False
+    if fact_period.get("kind") != base_period.get("kind"):
+        return False
+    for key in ("start", "end"):
+        if fact_period.get(key) and base_period.get(key) and fact_period[key] != base_period[key]:
+            return False
+    return True
+
+
+BALANCE_SHEET_CONCEPTS = {
+    "cash_and_equivalents",
+    "total_debt",
+    "shareholder_equity",
+    "net_debt",
+}
+CASH_FLOW_CONCEPTS = {"operating_cash_flow", "capex", "free_cash_flow"}
+
+
+def _select_current_facts(resolved, filing):
+    period_end = filing.get("period_end")
+    current = [
+        fact
+        for fact in resolved
+        if not (fact.get("dimensions") or {})
+        and (fact.get("period") or {}).get("fiscal_period") == filing.get("fiscal_period")
+        and (
+            not period_end
+            or not (fact.get("period") or {}).get("end")
+            or (fact.get("period") or {}).get("end") == period_end
+        )
+    ]
+    grouped = defaultdict(list)
+    for fact in current:
+        grouped[fact["concept"]].append(fact)
+    selected = {}
+    for concept, rows in grouped.items():
+        if concept in BALANCE_SHEET_CONCEPTS:
+            preferred_kind = "instant"
+        elif concept in CASH_FLOW_CONCEPTS and filing.get("form") == "10-Q":
+            preferred_kind = "ytd"
+        else:
+            preferred_kind = "annual" if filing.get("form") == "10-K" else "quarter"
+        preferred = [row for row in rows if (row.get("period") or {}).get("kind") == preferred_kind]
+        pool = preferred or rows
+        selected[concept] = max(
+            pool,
+            key=lambda row: (
+                _authority(row),
+                str((row.get("period") or {}).get("start") or ""),
+            ),
+        )
+    return selected
 
 
 def _find_fact(resolved, concept, base):
@@ -180,6 +232,43 @@ def _row(fact, name, total):
     }
 
 
+def _source_taxonomy(facts, total, tolerance):
+    groups = defaultdict(list)
+    for fact in facts:
+        dimensions = fact.get("dimensions") or {}
+        groups[tuple(sorted(dimensions))].append(fact)
+    priority = {
+        "segment": 0,
+        "revenue_type": 1,
+        "product": 2,
+        "product_category": 3,
+        "market_platform": 4,
+        "reportable_segment": 8,
+        "geography": 9,
+        "customer_headquarters_location": 10,
+    }
+    reconciling = []
+    for keys, rows in groups.items():
+        difference = abs(sum(row["value"] for row in rows) - total)
+        if difference <= tolerance:
+            reconciling.append(
+                (
+                    len(rows),
+                    min((priority.get(key, 6) for key in keys), default=6),
+                    difference,
+                    rows,
+                )
+            )
+    if reconciling:
+        return min(reconciling, key=lambda item: item[:3])[3]
+    if not groups:
+        return []
+    return min(
+        groups.values(),
+        key=lambda rows: abs(sum(row["value"] for row in rows) - total),
+    )
+
+
 def _build_revenue_flow(template_id, resolved, facts):
     if template_id == "unsupported_financial_template":
         return artifact("unsupported_financial_template")
@@ -204,13 +293,14 @@ def _build_revenue_flow(template_id, resolved, facts):
     tolerance = max(abs(total) * 0.01, 1.0)
     issues = []
     if template_id == "standard_corporate":
-        source_facts = [
+        source_candidates = [
             fact
             for fact in resolved
             if fact["concept"] == "revenue"
             and fact.get("dimensions")
             and _same_period(fact, total_fact)
         ]
+        source_facts = _source_taxonomy(source_candidates, total, tolerance)
         sources = [
             _row(fact, str(next(iter(fact["dimensions"].values()))), total)
             for fact in source_facts
@@ -278,6 +368,7 @@ def _build_cash_conversion(resolved, filing):
         (group, facts)
         for group, facts in groups.items()
         if group[0] == filing.get("fiscal_period")
+        and (not filing.get("period_end") or not group[3] or group[3] == filing.get("period_end"))
     ]
     if not eligible:
         return artifact(
@@ -350,7 +441,8 @@ def compile_financial_packet(filing, profile, candidates):
     resolution = resolve_facts([*candidates, *derived])
     invalid = _validate_identities(resolution["resolved"])
 
-    concepts = {fact["concept"] for fact in resolution["resolved"]}
+    facts = _select_current_facts(resolution["resolved"], filing)
+    concepts = set(facts)
     template_id = classify_template(profile, concepts)
     if template_id == "unsupported_financial_template":
         required_core = []
@@ -358,12 +450,21 @@ def compile_financial_packet(filing, profile, candidates):
         required_core = template_for(template_id)["required_core"]
     missing = [concept for concept in required_core if concept not in concepts]
 
-    facts = {
-        fact["concept"]: fact
-        for fact in resolution["resolved"]
-        if not (fact.get("dimensions") or {})
-        and (fact.get("period") or {}).get("fiscal_period") == filing.get("fiscal_period")
-    }
+    def blocks_core(issue):
+        key = issue.get("fact_key") or ()
+        concept = issue.get("field") or (key[0] if key else None)
+        involved = set(issue.get("concepts") or ())
+        if concept:
+            involved.add(concept)
+        if not involved.intersection(required_core):
+            return False
+        issue_period = issue.get("period") or {}
+        issue_end = issue_period.get("end") or (key[4] if len(key) > 4 else None)
+        return not filing.get("period_end") or not issue_end or issue_end == filing.get("period_end")
+
+    core_conflicts = [issue for issue in resolution["conflicts"] if blocks_core(issue)]
+    core_invalid = [issue for issue in invalid if blocks_core(issue)]
+
     coverage = {
         "missing": [
             {"code": "missing_required_concept", "field": concept} for concept in missing
@@ -373,10 +474,10 @@ def compile_financial_packet(filing, profile, candidates):
     }
     if template_id == "unsupported_financial_template":
         facts_artifact = artifact("unsupported_financial_template", issues=[])
-    elif resolution["conflicts"]:
-        facts_artifact = artifact("conflicted", issues=resolution["conflicts"])
-    elif invalid:
-        facts_artifact = artifact("invalid", issues=invalid)
+    elif core_conflicts:
+        facts_artifact = artifact("conflicted", issues=core_conflicts)
+    elif core_invalid:
+        facts_artifact = artifact("invalid", issues=core_invalid)
     elif missing:
         facts_artifact = artifact("partial", data=facts, issues=coverage["missing"])
     else:

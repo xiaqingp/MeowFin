@@ -113,6 +113,41 @@ class FinancialMigrationTests(unittest.TestCase):
             len(persistence.financial_compilation_history(self.db, "MU", "mu-new")), 1
         )
 
+    def test_stale_compiler_reuses_saved_candidates_without_codex(self):
+        from meowfin import financial_compiler
+        from meowfin.financial_migration import migrate_active_watchlist
+
+        packet = self.packet("MU")
+        persistence.save_filing_packet(self.db, packet)
+        candidate = {
+            "concept": "revenue",
+            "value": 100,
+            "unit": "USD",
+            "period": {"kind": "quarter", "start": None, "end": None, "fiscal_period": "2026-Q2"},
+            "dimensions": {},
+            "provenance": {"source_kind": "sec_xbrl", "source_url": packet["source_url"], "accession_number": packet["accession_number"]},
+            "fact_type": "reported_fact",
+        }
+        persistence.save_financial_compilation(
+            self.db,
+            {
+                "ticker": "MU", "accession_number": packet["accession_number"],
+                "compiler_version": "financial_compiler@0.9.0", "template_version": "financial_templates@0.9.0",
+                "revision": 1, "status": "partial", "candidate_facts": [candidate], "packet": {}, "validation": {},
+            },
+        )
+
+        result = migrate_active_watchlist(
+            self.db,
+            runner=lambda *args, **kwargs: self.fail("stored candidates must not call Codex"),
+            ticker="MU",
+            _compile=lambda *args, **kwargs: self.fail("stored candidates must compile deterministically"),
+        )
+
+        latest = persistence.latest_financial_compilation(self.db, "MU")
+        self.assertEqual(latest["compiler_version"], financial_compiler.COMPILER_VERSION)
+        self.assertEqual(result["items"][0]["status"], latest["status"])
+
     def test_no_filing_is_reported_and_does_not_invoke_runner(self):
         from meowfin.financial_migration import migrate_active_watchlist
 

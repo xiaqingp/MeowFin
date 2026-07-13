@@ -67,9 +67,13 @@ def normalize_candidate(raw):
 
 
 def fact_key(fact):
+    period = fact["period"]
     return (
         fact["concept"],
-        fact["period"]["fiscal_period"],
+        period["fiscal_period"],
+        period.get("kind"),
+        period.get("start"),
+        period.get("end"),
         tuple(sorted((fact.get("dimensions") or {}).items())),
     )
 

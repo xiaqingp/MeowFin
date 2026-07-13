@@ -13,6 +13,8 @@ FILING = {
     "accession_number": "abc",
     "source_url": "https://sec.example/filing",
     "fiscal_period": "2026-Q3",
+    "period_end": "2026-06-04",
+    "form": "10-Q",
 }
 TECH_PROFILE = {"sector": "Technology", "industry": "Semiconductors"}
 MU_FILING = {**FILING, "ticker": "MU"}
@@ -26,13 +28,15 @@ def fact(
     source_kind="sec_xbrl",
     dimensions=None,
     fiscal_period="2026-Q3",
+    start=None,
+    end=None,
 ):
     return normalize_candidate(
         {
             "concept": concept,
             "value": value,
             "unit": "USD",
-            "period": {"kind": kind, "fiscal_period": fiscal_period},
+            "period": {"kind": kind, "start": start, "end": end, "fiscal_period": fiscal_period},
             "dimensions": dict(dimensions or {}),
             "provenance": {
                 "source_kind": source_kind,
@@ -109,6 +113,21 @@ class FinancialCompilerTests(unittest.TestCase):
         )
         self.assertNotIn("revenue", packet["facts"])
 
+    def test_noncore_balance_sheet_alias_conflict_does_not_block_core_packet(self):
+        packet = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                sec_fact("revenue", 100),
+                sec_fact("net_income", 20),
+                sec_fact("total_debt", 8, kind="instant"),
+                sec_fact("total_debt", 80, kind="instant"),
+            ],
+        )
+        self.assertEqual(packet["facts_artifact"]["status"], "ready")
+        self.assertNotIn("total_debt", packet["facts"])
+        self.assertTrue(packet["coverage"]["conflicts"])
+
     def test_quarter_and_ytd_values_are_not_mixed(self):
         packet = compile_financial_packet(
             FILING,
@@ -119,6 +138,36 @@ class FinancialCompilerTests(unittest.TestCase):
             ],
         )
         self.assertNotIn("gross_profit", packet["facts"])
+
+    def test_current_quarter_is_selected_over_ytd_and_prior_comparative(self):
+        packet = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                fact("revenue", 100, kind="quarter", start="2026-03-06", end="2026-06-04"),
+                fact("revenue", 250, kind="ytd", start="2025-12-01", end="2026-06-04"),
+                fact("revenue", 80, kind="quarter", start="2025-03-06", end="2025-06-04"),
+                fact("net_income", 20, kind="quarter", start="2026-03-06", end="2026-06-04"),
+            ],
+        )
+        self.assertEqual(packet["facts_artifact"]["status"], "ready")
+        self.assertEqual(packet["facts"]["revenue"]["value"], 100)
+
+    def test_current_ytd_cash_flow_and_current_instant_balance_are_selected(self):
+        packet = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                fact("revenue", 100, start="2026-03-06", end="2026-06-04"),
+                fact("net_income", 20, start="2026-03-06", end="2026-06-04"),
+                fact("operating_cash_flow", 45, kind="ytd", start="2025-12-01", end="2026-06-04"),
+                fact("capex", 15, kind="ytd", start="2025-12-01", end="2026-06-04"),
+                fact("cash_and_equivalents", 30, kind="instant", end="2026-06-04"),
+                fact("cash_and_equivalents", 25, kind="instant", end="2025-12-01"),
+            ],
+        )
+        self.assertEqual(packet["cash_conversion"]["data"]["free_cash_flow"], 30)
+        self.assertEqual(packet["facts"]["cash_and_equivalents"]["value"], 30)
 
     def test_resolution_retains_lower_authority_candidates_for_audit(self):
         result = resolve_facts([sec_fact("revenue", 100), codex_fact("revenue", 99)])
@@ -177,6 +226,23 @@ class FinancialCompilerTests(unittest.TestCase):
             sum(row["value"] for row in flow["data"]["uses"]),
             41_456_000_000,
         )
+
+    def test_revenue_flow_selects_one_reconciling_business_taxonomy(self):
+        packet = compile_financial_packet(
+            FILING,
+            TECH_PROFILE,
+            [
+                fact("revenue", 100),
+                fact("net_income", 20),
+                fact("revenue", 70, dimensions={"revenue_type": "Products"}),
+                fact("revenue", 30, dimensions={"revenue_type": "Services"}),
+                fact("revenue", 45, dimensions={"geography": "Americas"}),
+                fact("revenue", 25, dimensions={"geography": "Europe"}),
+                fact("revenue", 30, dimensions={"geography": "Asia"}),
+            ],
+        )
+        sources = packet["revenue_flow"]["data"]["sources"]
+        self.assertEqual([row["name"] for row in sources], ["Products", "Services"])
 
     def test_missing_operating_uses_returns_partial_with_exact_dependencies(self):
         packet = compile_financial_packet(

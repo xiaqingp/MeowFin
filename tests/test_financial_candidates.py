@@ -48,6 +48,31 @@ class FinancialCandidateTests(unittest.TestCase):
         self.assertEqual(facts[0]["concept"], "operating_cash_flow")
         self.assertEqual(facts[0]["period"]["kind"], "ytd")
 
+    def test_sec_adapter_marks_balance_sheet_context_as_instant(self):
+        facts = from_sec_packet(
+            {
+                **FILING,
+                "facts": [{"name": "CashAndCashEquivalentsAtCarryingValue", "value": 5, "unit": "USD", "period_start": None, "period_end": "2026-06-04"}],
+            }
+        )
+        self.assertEqual(facts[0]["period"]["kind"], "instant")
+
+    def test_codex_adapter_normalizes_common_filing_aliases(self):
+        raw = {
+            "candidate_facts": [
+                {
+                    "concept": "net_sales",
+                    "value": 80,
+                    "unit": "USD",
+                    "period": {"kind": "quarter", "start": "2026-03-01", "end": "2026-06-04", "fiscal_period": "2026-Q3"},
+                    "dimensions": {"revenue_type": "Products"},
+                    "provenance": {"source_url": FILING["source_url"], "accession_number": "abc"},
+                    "fact_type": "reported_fact",
+                }
+            ]
+        }
+        self.assertEqual(from_codex_extraction(raw, FILING)[0]["concept"], "revenue")
+
     def test_legacy_adapter_recalculates_percent_instead_of_trusting_codex(self):
         facts = from_legacy_interpretation(
             {

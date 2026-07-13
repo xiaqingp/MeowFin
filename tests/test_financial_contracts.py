@@ -37,10 +37,31 @@ class FinancialContractsTests(unittest.TestCase):
         self.assertEqual(fact["confidence"], "candidate")
         self.assertEqual(
             fact_key(fact),
-            ("revenue", "2026-Q3", (("product", "DRAM"),)),
+            (
+                "revenue",
+                "2026-Q3",
+                "quarter",
+                "2026-03-06",
+                "2026-06-04",
+                (("product", "DRAM"),),
+            ),
         )
         self.assertEqual(fact["period"]["kind"], "quarter")
         self.assertEqual(fact["provenance"]["accession_number"], "abc")
+
+    def test_fact_key_keeps_quarter_ytd_and_comparative_periods_separate(self):
+        base = {
+            "concept": "revenue",
+            "value": 1,
+            "unit": "USD",
+            "dimensions": {},
+            "provenance": {"source_kind": "system_derivation"},
+            "fact_type": "system_calculation",
+        }
+        quarter = normalize_candidate({**base, "period": {"kind": "quarter", "start": "2026-01-01", "end": "2026-03-31", "fiscal_period": "2026-Q1"}})
+        ytd = normalize_candidate({**base, "period": {"kind": "ytd", "start": "2025-10-01", "end": "2026-03-31", "fiscal_period": "2026-Q1"}})
+        prior = normalize_candidate({**base, "period": {"kind": "quarter", "start": "2025-01-01", "end": "2025-03-31", "fiscal_period": "2026-Q1"}})
+        self.assertEqual(len({fact_key(quarter), fact_key(ytd), fact_key(prior)}), 3)
 
     def test_normalize_unit_value_supports_declared_units(self):
         self.assertEqual(normalize_unit_value(12.5, "USD millions"), (12_500_000, "USD"))

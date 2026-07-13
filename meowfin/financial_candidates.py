@@ -59,13 +59,28 @@ USE_CONCEPTS = {
     "营业利润": "operating_income",
 }
 
+CODEX_CONCEPT_ALIASES = {
+    "net_sales": "revenue",
+    "total_net_sales": "revenue",
+    "total_revenue": "revenue",
+    "total_cost_of_sales": "cost_of_revenue",
+    "gross_margin": "gross_profit",
+    "research_and_development_expense": "research_and_development",
+    "operating_income_loss": "operating_income",
+    "net_income_loss": "net_income",
+    "net_cash_from_operating_activities": "operating_cash_flow",
+    "capital_expenditures": "capex",
+}
+
 
 def _period(filing, row=None):
     row = row or {}
     kind = row.get("period_kind")
     start, end = row.get("period_start"), row.get("period_end") or filing.get("period_end")
     if not kind:
-        if filing.get("form") == "10-K":
+        if not start:
+            kind = "instant"
+        elif filing.get("form") == "10-K":
             kind = "annual"
         elif start and end:
             try:
@@ -143,10 +158,14 @@ def from_codex_extraction(raw, filing):
         if provenance.get("accession_number") != filing.get("accession_number"):
             continue
         try:
+            concept = str(candidate.get("concept") or "").strip().lower()
+            if concept.endswith("_revenue") and candidate.get("dimensions"):
+                concept = "revenue"
             facts.append(
                 normalize_candidate(
                     {
                         **candidate,
+                        "concept": CODEX_CONCEPT_ALIASES.get(concept, concept),
                         "provenance": {**provenance, "source_kind": "codex_candidate"},
                     }
                 )

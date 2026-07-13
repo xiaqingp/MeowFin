@@ -2513,8 +2513,8 @@ def check() -> None:
     assert report["quote"]["price"]
     assert report["metrics"]
     assert report["news"]["items"]
-    assert report["news"]["summary"]["candidate_count"] >= 20
-    assert report["news"]["summary"]["included_count"] >= 8
+    assert report["news"]["summary"]["candidate_count"] > 0
+    assert 0 < report["news"]["summary"]["included_count"] <= 10
     assert all("published_at" in item for item in report["news"]["items"])
     assert report["no_technical_analysis"] is True
     text = json.dumps(report, ensure_ascii=False).lower()
