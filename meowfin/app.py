@@ -6,6 +6,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -16,9 +17,19 @@ from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 
 import api_endpoints
+import forecast_engine
 import generation
+import fundamental_analysis
+import news_intelligence
 import persistence
+import research_pipeline
+import research_api
+import research_store
+import runtime
+import sec_filings
 import valuation_engine
+from meowfin import financial_candidates, financial_compiler, filing_fact_prompts
+from meowfin.financial_templates import TEMPLATE_VERSION
 from sources import build_sources, rank_source_candidates, select_included_sources, source_item
 
 ROOT = Path(__file__).resolve().parent
@@ -115,6 +126,7 @@ def write_cache(name: str, data: dict) -> dict:
 
 def init_db() -> None:
     persistence.init_db(DB_PATH)
+    research_store.init_research_schema(DB_PATH)
 
 
 def save_report_record(report: dict) -> None:
@@ -320,6 +332,18 @@ def sec_cache_json(name: str, url: str, ttl: int = SEC_TTL_SECONDS) -> dict:
     return data
 
 
+def sec_cache_text(name: str, url: str, ttl: int = SEC_TTL_SECONDS) -> str:
+    SEC_CACHE.mkdir(parents=True, exist_ok=True)
+    path = SEC_CACHE / f"{name}.txt"
+    if path.exists() and time.time() - path.stat().st_mtime <= ttl:
+        return path.read_text(encoding="utf-8", errors="replace")
+    req = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
+    with urlopen(req, timeout=30) as response:
+        data = response.read().decode("utf-8", errors="replace")
+    path.write_text(data, encoding="utf-8")
+    return data
+
+
 def cik_for_ticker(ticker: str) -> str | None:
     ticker = ticker.upper()
     data = sec_cache_json("company_tickers.json", "https://www.sec.gov/files/company_tickers.json")
@@ -334,6 +358,18 @@ def load_sec_facts(ticker: str) -> dict | None:
     if not cik:
         return None
     return sec_cache_json(f"companyfacts_{cik}.json", f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json")
+
+
+def latest_filing_package(ticker: str, *, allow_large_filing: bool = False) -> dict | None:
+    cik = cik_for_ticker(ticker)
+    if not cik:
+        return None
+    return sec_filings.fetch_filing_package(
+        ticker.upper(), cik,
+        fetch_json=lambda url: sec_cache_json(sec_filings.cache_name(url), url),
+        fetch_text=lambda url: sec_cache_text(sec_filings.cache_name(url), url),
+        max_filing_text_chars=(sec_filings.MAX_FORCED_FILING_TEXT_CHARS if allow_large_filing else sec_filings.MAX_FILING_TEXT_CHARS),
+    )
 
 
 def company_profile(ticker: str, facts: dict | None = None) -> dict:
@@ -1351,6 +1387,379 @@ valuation = valuation_engine.valuation
 enrich_valuation = valuation_engine.enrich_valuation
 
 
+def _compilation_issues(compiled: dict) -> list[dict]:
+    coverage = compiled.get("coverage") or {}
+    issues = [
+        *list(coverage.get("missing") or ()),
+        *list(coverage.get("conflicts") or ()),
+        *list(coverage.get("invalid") or ()),
+    ]
+    for rows in (coverage.get("artifacts") or {}).values():
+        issues.extend(rows or ())
+    unique = {}
+    for issue in issues:
+        if isinstance(issue, dict):
+            key = (issue.get("code"), issue.get("field"), str(issue.get("fact_key")))
+            unique[key] = issue
+    return list(unique.values())
+
+
+def _targeted_repair_evidence(packet: dict, issues: list[dict]) -> list[dict]:
+    terms = set()
+    for issue in issues:
+        field = str(issue.get("field") or "").replace("_", " ").lower()
+        terms.update(part for part in field.split() if len(part) > 2)
+    matches = []
+    for section in packet.get("sections") or ():
+        if not isinstance(section, dict):
+            continue
+        haystack = f"{section.get('label', '')} {section.get('text', '')}".lower()
+        if terms and any(term in haystack for term in terms):
+            matches.append(
+                {
+                    "section": section.get("label"),
+                    "text": section.get("text"),
+                }
+            )
+    if not matches and packet.get("sections"):
+        section = packet["sections"][0]
+        matches.append({"section": section.get("label"), "text": section.get("text")})
+    return matches[:4]
+
+
+def _compilation_status(compiled: dict) -> str:
+    statuses = [
+        (compiled.get("facts_artifact") or {}).get("status"),
+        (compiled.get("revenue_flow") or {}).get("status"),
+        (compiled.get("cash_conversion") or {}).get("status"),
+        (compiled.get("financial_metrics") or {}).get("status"),
+    ]
+    if any(status in {"invalid", "conflicted", "unsupported_financial_template"} for status in statuses):
+        return next(status for status in statuses if status in {"invalid", "conflicted", "unsupported_financial_template"})
+    if any(status in {"partial", "missing"} for status in statuses):
+        return "partial"
+    return "ready"
+
+
+def compile_filing_financials(
+    ticker: str,
+    packet: dict,
+    profile: dict,
+    *,
+    runner,
+    legacy: dict | None = None,
+    allow_repair: bool = True,
+) -> dict:
+    ticker = ticker.upper()
+    packet = {**packet, "ticker": ticker}
+    persistence.save_filing_packet(DB_PATH, packet)
+    filing = {
+        key: packet.get(key)
+        for key in (
+            "ticker",
+            "accession_number",
+            "form",
+            "fiscal_period",
+            "period_end",
+            "filed_at",
+            "source_url",
+        )
+    }
+    context = fundamental_analysis.build_fundamental_context(
+        packet,
+        persistence.load_fundamental_history(DB_PATH, ticker, limit=16),
+        profile,
+        [],
+        {},
+    )
+    extraction_raw = runner(
+        filing_fact_prompts.build_candidate_extraction_prompt(context),
+        timeout=600,
+        label="Codex CLI filing fact extraction",
+    )
+    extraction = {"candidate_facts": [], "limitations": []}
+    if extraction_raw.get("ok"):
+        extraction = filing_fact_prompts.normalize_candidate_extraction(
+            extraction_raw.get("data") or {}, filing
+        )
+    else:
+        extraction["limitations"].append(
+            extraction_raw.get("error", "Codex CLI filing fact extraction failed")
+        )
+
+    candidates = [
+        *financial_candidates.from_sec_packet(packet),
+        *extraction["candidate_facts"],
+    ]
+    if legacy:
+        candidates.extend(financial_candidates.from_legacy_interpretation(legacy, filing))
+
+    history = persistence.financial_compilation_history(
+        DB_PATH, ticker, packet["accession_number"]
+    )
+    revision = max((item["revision"] for item in history), default=0) + 1
+    compiled = financial_compiler.compile_financial_packet(filing, profile, candidates)
+    saved = persistence.save_financial_compilation(
+        DB_PATH,
+        {
+            "ticker": ticker,
+            "accession_number": packet["accession_number"],
+            "compiler_version": compiled["compiler_version"],
+            "template_version": compiled["template_version"],
+            "revision": revision,
+            "status": _compilation_status(compiled),
+            "candidate_facts": candidates,
+            "packet": compiled,
+            "validation": compiled.get("coverage") or {},
+        },
+    )
+
+    issues = _compilation_issues(compiled)
+    repair_attempted = False
+    prior_repairs = persistence.filing_repair_runs(
+        DB_PATH, ticker, packet["accession_number"]
+    )
+    repair_evidence = _targeted_repair_evidence(packet, issues)
+    if allow_repair and issues and repair_evidence and not prior_repairs:
+        repair_attempted = True
+        repair_context = {
+            "filing": filing,
+            "locked_validated_facts": compiled.get("resolved_facts") or [],
+            "repair_evidence": repair_evidence,
+        }
+        repair_raw = runner(
+            filing_fact_prompts.build_repair_prompt(repair_context, issues),
+            timeout=300,
+            label="Codex CLI filing fact repair",
+        )
+        repair_result = None
+        repair_error = None
+        repair_status = "failed"
+        if repair_raw.get("ok"):
+            try:
+                repair_result = filing_fact_prompts.normalize_repair_result(
+                    repair_raw.get("data") or {}, filing
+                )
+                repair_status = "ready"
+            except ValueError as exc:
+                repair_error = str(exc)
+        else:
+            repair_error = repair_raw.get("error", "Codex CLI filing fact repair failed")
+        persistence.save_filing_repair_run(
+            DB_PATH,
+            {
+                "ticker": ticker,
+                "accession_number": packet["accession_number"],
+                "attempt": 1,
+                "prompt_version": filing_fact_prompts.REPAIR_PROMPT_VERSION,
+                "status": repair_status,
+                "request": {
+                    "issues": issues,
+                    "locked_validated_facts": compiled.get("resolved_facts") or [],
+                    "targeted_filing_evidence": repair_evidence,
+                },
+                "result": repair_result,
+                "error": repair_error,
+            },
+        )
+        if repair_result is not None:
+            candidates.extend(repair_result["candidate_facts"])
+        compiled = financial_compiler.compile_financial_packet(filing, profile, candidates)
+        revision += 1
+        saved = persistence.save_financial_compilation(
+            DB_PATH,
+            {
+                "ticker": ticker,
+                "accession_number": packet["accession_number"],
+                "compiler_version": compiled["compiler_version"],
+                "template_version": compiled["template_version"],
+                "revision": revision,
+                "status": _compilation_status(compiled),
+                "candidate_facts": candidates,
+                "packet": compiled,
+                "validation": compiled.get("coverage") or {},
+            },
+        )
+
+    interpretation_raw = runner(
+        fundamental_analysis.build_business_interpretation_prompt(context, compiled),
+        timeout=600,
+        label="Codex CLI quarterly business interpretation",
+    )
+    if not interpretation_raw.get("ok"):
+        return {
+            "ticker": ticker,
+            "status": "failed",
+            "limitations": [
+                interpretation_raw.get("error", "Codex CLI business interpretation failed")
+            ],
+            "compilation": saved,
+            **{
+                key: compiled[key]
+                for key in ("revenue_flow", "cash_conversion", "financial_metrics")
+            },
+        }
+    result = fundamental_analysis.normalize_business_interpretation(
+        interpretation_raw.get("data") or {}, context, compiled
+    )
+    result.update(
+        {
+            "fact_prompt_version": filing_fact_prompts.EXTRACTION_PROMPT_VERSION,
+            "business_prompt_version": fundamental_analysis.BUSINESS_INTERPRETATION_PROMPT_VERSION,
+            "compilation_id": saved["id"],
+            "repair_attempted": repair_attempted,
+        }
+    )
+    persistence.save_fundamental_interpretation(DB_PATH, result)
+    return result
+
+
+def ensure_fundamental_baseline(ticker: str, *, force: bool = False, allow_large_filing: bool = False, runner=None) -> dict:
+    ticker = ticker.upper()
+    runner = runner or run_codex_json_prompt
+    packet = latest_filing_package(ticker, allow_large_filing=allow_large_filing)
+    if not packet:
+        return {"ticker": ticker, "status": "data_insufficient", "limitations": ["No supported 10-Q/10-K filing found."]}
+    persistence.save_filing_packet(DB_PATH, packet)
+    existing = persistence.load_latest_fundamental_baseline(DB_PATH, ticker)
+    same_accession = existing and existing.get("accession_number") == packet.get("accession_number")
+    if same_accession and packet.get("status") == "content_too_large" and not force:
+        return existing
+    latest_compilation = persistence.latest_financial_compilation(
+        DB_PATH, ticker, packet.get("accession_number")
+    )
+    current_versions = (
+        latest_compilation
+        and existing
+        and latest_compilation.get("compiler_version") == financial_compiler.COMPILER_VERSION
+        and latest_compilation.get("template_version") == TEMPLATE_VERSION
+        and existing.get("schema_version") == "fundamental-ui-v2"
+        and existing.get("fact_prompt_version") == filing_fact_prompts.EXTRACTION_PROMPT_VERSION
+        and existing.get("business_prompt_version")
+        == fundamental_analysis.BUSINESS_INTERPRETATION_PROMPT_VERSION
+    )
+    if same_accession and current_versions and not force:
+        return existing
+    if packet.get("status") == "content_too_large":
+        return {"ticker": ticker, "accession_number": packet.get("accession_number"), "status": "data_insufficient", "limitations": packet.get("limitations", [])}
+    profile = company_profile(ticker)
+    return compile_filing_financials(
+        ticker,
+        packet,
+        profile,
+        runner=runner,
+        legacy=existing if same_accession else None,
+    )
+
+
+def ensure_first_baseline_valuation(ticker: str, *, runner=None) -> dict:
+    ticker = ticker.upper()
+    runner = runner or run_codex_json_prompt
+    baseline = persistence.load_latest_fundamental_baseline(DB_PATH, ticker)
+    if not baseline or baseline.get("status") != "ready":
+        return {"status": "data_insufficient", "limitations": ["No ready fundamental baseline is available."]}
+    quote = fetch_quote(ticker)
+    fin = sec_financials(ticker) or {"values": {}}
+    inputs = valuation_engine.valuation_inputs(quote, fin)
+    baseline_for_valuation = {**baseline, "source_claims": fundamental_analysis.valuation_context_claims(baseline, inputs)}
+    raw = runner(fundamental_analysis.build_first_baseline_valuation_prompt(baseline_for_valuation, inputs), timeout=180, label="Codex CLI first-baseline valuation")
+    if not raw.get("ok"):
+        return {"status": "failed", "limitations": [raw.get("error", "Codex CLI valuation failed")]}
+    assumptions = fundamental_analysis.normalize_first_baseline_valuation(raw.get("data") or {}, baseline_for_valuation)
+    validation = valuation_engine.validate_assumptions(assumptions, require_dcf_probabilities=False)
+    if validation.get("status") != "ready":
+        return {"status": "data_insufficient", "limitations": validation.get("limitations", [])}
+    updated = {**baseline_for_valuation, "valuation_assumptions": assumptions, "limitations": [item for item in baseline.get("limitations", []) if "估值假设" not in item]}
+    persistence.save_fundamental_interpretation(DB_PATH, updated)
+    return updated
+
+
+def read_fundamental(ticker: str, accession_number: str | None = None) -> dict:
+    ticker = ticker.upper()
+    value = (
+        persistence.load_fundamental_interpretation(DB_PATH, ticker, accession_number)
+        if accession_number else persistence.load_latest_fundamental_baseline(DB_PATH, ticker)
+    )
+    if value:
+        if value.get("schema_version") != "fundamental-ui-v2":
+            value = fundamental_analysis.canonicalize_fundamental_interpretation(value)
+        value["history"] = [
+            {key: item.get(key) for key in ("accession_number", "form", "fiscal_period", "period_end", "filed_at", "generated_at", "status")}
+            for item in persistence.load_fundamental_history(DB_PATH, ticker)
+        ]
+        return value
+    packet = persistence.load_latest_filing_packet(DB_PATH, ticker)
+    if packet and packet.get("status") == "content_too_large":
+        return {key: packet.get(key) for key in ("ticker", "accession_number", "form", "fiscal_period", "period_end", "filed_at", "source_url", "filing_text_chars", "max_filing_text_chars", "force_allowed", "status", "limitations")}
+    return {"ticker": ticker, "status": "not_generated", "limitations": ["尚未生成季度财报解读。"]}
+
+
+def current_baseline_for_generation(ticker: str, *, allow_large_filing: bool = False) -> dict:
+    baseline = ensure_fundamental_baseline(ticker, allow_large_filing=allow_large_filing)
+    if baseline.get("status") != "ready":
+        return baseline
+    if (baseline.get("valuation_assumptions") or {}).get("status") != "ready":
+        baseline = ensure_first_baseline_valuation(ticker)
+    return baseline
+
+
+def ensure_filing_research_snapshots(ticker: str, *, allow_large_filing: bool = False, runner=None) -> dict:
+    ticker = ticker.upper()
+    runner = runner or run_codex_json_prompt
+    baseline = current_baseline_for_generation(ticker, allow_large_filing=allow_large_filing)
+    if baseline.get("status") != "ready":
+        return baseline
+    cycle = research_store.open_cycle(DB_PATH, ticker, baseline["accession_number"], baseline["fiscal_period"])
+    existing_one_a = research_store.latest_snapshot(DB_PATH, ticker, "1a")
+    existing_one_b = research_store.latest_snapshot(DB_PATH, ticker, "1b")
+    if existing_one_a and existing_one_b and existing_one_a.get("cycle_id") == cycle["id"] and existing_one_b.get("cycle_id") == cycle["id"]:
+        return {"ticker": ticker, "status": "ready", "cycle": cycle, "one_a": existing_one_a, "one_b": existing_one_b, "reused": True}
+    quote = fetch_quote(ticker)
+    fin = sec_financials(ticker) or {"values": {}}
+    inputs = valuation_engine.valuation_inputs(quote, fin)
+    context = {
+        "filing": {key: baseline.get(key) for key in ("ticker", "accession_number", "form", "fiscal_period", "period_end", "filed_at")},
+        "fundamental_conclusion": baseline.get("fundamental_conclusion"),
+        "economic_understanding": baseline.get("economic_understanding"),
+        "valuation_assumptions": baseline.get("valuation_assumptions"),
+        "financial_inputs": inputs,
+    }
+    raw = runner(forecast_engine.build_filing_forecast_prompt(context), timeout=300, label="Codex CLI filing forecast")
+    if not raw.get("ok"):
+        return {"ticker": ticker, "status": "failed", "limitations": [raw.get("error", "Codex CLI filing forecast failed")]}
+    try:
+        return {"ticker": ticker, "status": "ready", **research_pipeline.persist_filing_valuations(DB_PATH, baseline, inputs, raw.get("data") or {})}
+    except ValueError as exc:
+        return {"ticker": ticker, "status": "data_insufficient", "limitations": [str(exc)]}
+
+
+def ensure_news_intelligence(ticker: str, *, runner=None, week_key: str | None = None) -> dict:
+    ticker = ticker.upper()
+    runner = runner or run_codex_json_prompt
+    baseline = persistence.load_latest_fundamental_baseline(DB_PATH, ticker) or {}
+    one_a = research_store.latest_snapshot(DB_PATH, ticker, "1a")
+    if not one_a:
+        filing = ensure_filing_research_snapshots(ticker, runner=runner)
+        if filing.get("status") != "ready":
+            return filing
+        one_a = filing["one_a"]
+        baseline = persistence.load_latest_fundamental_baseline(DB_PATH, ticker) or {}
+    cycle = research_store.open_cycle(DB_PATH, ticker, baseline.get("accession_number"), baseline.get("fiscal_period"))
+    context = {"ticker": ticker, "company_profile": company_profile(ticker), "filing": {key: baseline.get(key) for key in ("accession_number", "form", "fiscal_period", "filed_at")}, "business_model": baseline.get("business_model_report"), "economic_understanding": baseline.get("economic_understanding"), "one_a": one_a.get("valuation"), "quote": fetch_quote(ticker)}
+    raw = runner(news_intelligence.build_news_intelligence_prompt(context), timeout=600, label="Codex CLI News Intelligence", web_search=True)
+    if not raw.get("ok"):
+        return {"ticker": ticker, "status": "failed", "limitations": [raw.get("error", "Codex CLI news intelligence failed")]}
+    key = week_key or datetime.now().astimezone().isocalendar()
+    if not isinstance(key, str):
+        key = f"{key.year}-W{key.week:02d}"
+    saved = news_intelligence.persist_news_intelligence(DB_PATH, cycle, key, raw.get("data") or {})
+    if saved["normalized"].get("status") != "ready":
+        return {"ticker": ticker, "status": "data_insufficient", **saved}
+    one_b = research_store.latest_snapshot(DB_PATH, ticker, "1b")
+    valuations = research_pipeline.persist_research_valuations(DB_PATH, one_a, one_b, saved["events"], saved["normalized"]["information_cutoff"]) if one_b else {}
+    return {"ticker": ticker, "status": "ready", **saved, "valuations": valuations}
+
+
 def build_memo_context(report: dict) -> dict:
     evidence = []
     excluded = []
@@ -1632,13 +2041,14 @@ def local_cli_path_entries() -> list[str]:
     return generation.local_cli_path_entries()
 
 
-def run_codex_json_prompt(prompt: str, *, timeout: int, label: str = "Codex CLI") -> dict:
+def run_codex_json_prompt(prompt: str, *, timeout: int, label: str = "Codex CLI", web_search: bool = False) -> dict:
     return generation.run_codex_json_prompt(
         prompt,
         timeout=timeout,
         label=label,
         project_root=PROJECT_ROOT,
         popen_session_kwargs=popen_session_kwargs,
+        web_search=web_search,
     )
 
 
@@ -1963,7 +2373,12 @@ def read_report_for_ui(ticker: str) -> dict:
     fin = sec_financials(ticker)
     if fin:
         cached["valuation"] = enrich_valuation(valuation(quote, fin), cached.get("impact_summary"))
-    if cached.get("value_analysis", {}).get("ok"):
+    stale_error = str(cached.get("value_analysis", {}).get("error") or "")
+    filing_ready = read_fundamental(ticker).get("status") == "ready"
+    if filing_ready and "单文档 Codex 上限" in stale_error:
+        cached["offline_status"] = "filing_ready"
+        cached["offline_message"] = "完整财报解读已生成；如需 1a/1b/2a/2b，请运行更新完整研究。"
+    elif cached.get("value_analysis", {}).get("ok"):
         cached["offline_status"] = "ready"
     elif cached.get("valuation", {}).get("value_status") == "data_insufficient":
         cached["offline_status"] = "data_insufficient"
@@ -1975,8 +2390,13 @@ def read_report_for_ui(ticker: str) -> dict:
         cached["offline_message"] = f"{ticker} 报告缓存存在，但结构化价值分析尚未离线生成。请运行：python meowfin/app.py --generate {ticker}"
     return cached
 
+
+def read_research(ticker: str) -> dict:
+    return research_api.read_research(DB_PATH, ticker)
+
 class Handler(SimpleHTTPRequestHandler):
     def translate_path(self, path: str) -> str:
+        path = urlparse(path).path
         if path == "/":
             return str(STATIC / "index.html")
         return str(STATIC / unquote(path.lstrip("/")))
@@ -1995,6 +2415,9 @@ class Handler(SimpleHTTPRequestHandler):
             "fetch_quote": fetch_quote,
             "get_generation_job": get_generation_job,
             "read_report_for_ui": read_report_for_ui,
+            "read_research": read_research,
+            "read_fundamental": read_fundamental,
+            "codex_runtime_metadata": generation.codex_runtime_metadata,
             "load_watchlist": load_watchlist,
             "ensure_profile_seed": ensure_profile_seed,
             "save_watchlist": save_watchlist,
@@ -2054,7 +2477,7 @@ def public_job(job: dict | None) -> dict | None:
     return {key: value for key, value in job.items() if key != "thread"}
 
 
-def create_generation_job(tickers: list[str]) -> dict:
+def create_generation_job(tickers: list[str], *, allow_large_filing: bool = False, mode: str = "full") -> dict:
     cleaned = []
     for ticker in tickers:
         item = str(ticker).upper().strip()
@@ -2072,6 +2495,8 @@ def create_generation_job(tickers: list[str]) -> dict:
         job = {
             "id": job_id,
             "tickers": cleaned,
+            "allow_large_filing": bool(allow_large_filing),
+            "mode": mode,
             "status": "queued",
             "created_at": now_iso(),
             "started_at": None,
@@ -2100,12 +2525,27 @@ def run_generation_job(job_id: str) -> None:
             with JOB_LOCK:
                 job["current_ticker"] = ticker
             try:
-                report = build_report(ticker, force_refresh=True, save_snapshot=True, generate_memo=True)
+                if job.get("mode") == "large_filing_only":
+                    filing = ensure_fundamental_baseline(ticker, force=True, allow_large_filing=True)
+                    weekly = {"status": "ready", "limitations": []}
+                else:
+                    filing_kwargs = {"allow_large_filing": True} if job.get("allow_large_filing") else {}
+                    filing = ensure_filing_research_snapshots(ticker, **filing_kwargs)
+                    weekly = ensure_news_intelligence(ticker) if filing.get("status") == "ready" else {"status": "data_insufficient", "limitations": filing.get("limitations", [])}
+                report = build_report(ticker, force_refresh=True, save_snapshot=True, generate_memo=False)
+                report["fundamental_baseline"] = read_fundamental(ticker)
+                report["fundamental_history_summary"] = read_fundamental(ticker).get("history", [])
+                report["value_analysis"] = {
+                    "ok": filing.get("status") == "ready" and weekly.get("status") == "ready",
+                    "generated_at": now_iso(),
+                    "error": "; ".join(filing.get("limitations", []) + weekly.get("limitations", [])) if filing.get("status") != "ready" or weekly.get("status") != "ready" else None,
+                }
+                save_report_record(report)
                 item = {
                     "ticker": ticker,
-                    "ok": bool(report.get("value_analysis", {}).get("ok")),
-                    "offline_status": report.get("offline_status") or ("ready" if report.get("value_analysis", {}).get("ok") else "analysis_missing"),
-                    "value_status": report.get("valuation", {}).get("value_status"),
+                    "ok": report["value_analysis"]["ok"],
+                    "offline_status": "ready" if report["value_analysis"]["ok"] else "analysis_missing",
+                    "value_status": ((weekly.get("valuations") or {}).get("2a") or {}).get("valuation", {}).get("value_status"),
                 }
                 if not item["ok"]:
                     item["error"] = (report.get("value_analysis") or {}).get("error") or generation_unavailable_error(report)
@@ -2142,6 +2582,7 @@ def scheduler_loop(interval_hours: float) -> None:
 
 
 def main() -> None:
+    runtime.configure_utf8_stdout(sys.stdout)
     load_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"))
@@ -2149,6 +2590,8 @@ def main() -> None:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--generate", help="Offline-generate full cached value analysis for a ticker, e.g. AAPL")
     parser.add_argument("--generate-all", action="store_true", help="Offline-generate full cached value analysis for every watchlist ticker")
+    parser.add_argument("--quarterly", help="Generate and persist 1a/1b filing research for a ticker")
+    parser.add_argument("--weekly", help="Run one manual News Intelligence and 2a/2b research cycle")
     parser.add_argument("--scheduler", action="store_true", help="Run local watchlist generation loop")
     parser.add_argument("--scheduler-interval-hours", type=float, default=24.0)
     args = parser.parse_args()
@@ -2156,15 +2599,27 @@ def main() -> None:
         check()
         return
     if args.generate:
-        report = build_report(args.generate, force_refresh=True, save_snapshot=True, generate_memo=True)
-        if report.get("value_analysis", {}).get("ok"):
-            print(f"OK: offline value analysis generated for {report['ticker']}")
+        baseline = current_baseline_for_generation(args.generate)
+        if baseline.get("status") == "ready":
+            print(f"OK: quarterly fundamental baseline generated for {baseline['ticker']}")
         else:
-            print(json.dumps(report.get("value_analysis", report), ensure_ascii=False, indent=2))
+            print(json.dumps(baseline, ensure_ascii=False, indent=2))
             raise SystemExit(1)
         return
     if args.generate_all:
         print(json.dumps({"results": generate_all_watchlist()}, ensure_ascii=False, indent=2))
+        return
+    if args.quarterly:
+        result = ensure_filing_research_snapshots(args.quarterly)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("status") != "ready":
+            raise SystemExit(1)
+        return
+    if args.weekly:
+        result = ensure_news_intelligence(args.weekly)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("status") != "ready":
+            raise SystemExit(1)
         return
     if args.scheduler:
         scheduler_loop(args.scheduler_interval_hours)

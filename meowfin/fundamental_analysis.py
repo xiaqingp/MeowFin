@@ -14,6 +14,8 @@ FACT_TAGS = {
     "capex": ("PaymentsToAcquirePropertyPlantAndEquipment",), "stock_compensation": ("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"),
 }
 
+BUSINESS_INTERPRETATION_PROMPT_VERSION = "quarterly_business_interpretation@2.0.0"
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")

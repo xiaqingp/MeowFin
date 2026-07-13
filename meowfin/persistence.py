@@ -305,6 +305,22 @@ def load_filing_packet(db_path: Path, ticker: str, accession_number: str) -> dic
     return value if isinstance(value, dict) else None
 
 
+def load_latest_filing_packet(db_path: Path, ticker: str) -> dict | None:
+    init_db(db_path)
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        row = conn.execute(
+            """
+            SELECT packet_json FROM filing_packages
+            WHERE ticker = ?
+            ORDER BY filed_at DESC, updated_at DESC
+            LIMIT 1
+            """,
+            (ticker.upper(),),
+        ).fetchone()
+    value = json_loads(row[0]) if row else None
+    return value if isinstance(value, dict) else None
+
+
 def save_fundamental_interpretation(db_path: Path, interpretation: dict) -> dict:
     init_db(db_path)
     ticker = str(interpretation["ticker"]).upper()
