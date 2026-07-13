@@ -9,9 +9,30 @@ sys.path.insert(0, str(ROOT / "meowfin"))
 
 import research_api
 import research_store
+import app
+import persistence
+from unittest.mock import patch
 
 
 class ResearchApiTests(unittest.TestCase):
+    def test_fundamental_api_exposes_compiler_component_status_and_issues(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = Path(tmp) / "research.db"
+            persistence.save_fundamental_interpretation(db, {
+                "ticker": "MU", "accession_number": "abc", "form": "10-Q", "fiscal_period": "2026-Q3", "filed_at": "2026-06-20", "status": "ready", "schema_version": "fundamental-ui-v2",
+                "compiler": {"compiler_version": "financial_compiler@1.0.0", "template_version": "financial_templates@1.0.0", "template_id": "standard_corporate"},
+                "artifact_statuses": {"revenue_flow": "partial", "cash_conversion": "ready", "financial_metrics": "ready"},
+                "coverage": {"conflicts": [], "artifacts": {"revenue_flow": [{"field": "operating_income"}]}},
+                "revenue_flow": {"status": "partial", "data": {"sources": []}, "issues": [{"field": "operating_income"}]},
+                "cash_conversion": {"status": "ready", "data": {}, "issues": []},
+                "financial_metrics": {"status": "ready", "data": {}, "issues": []},
+            })
+            with patch.object(app, "DB_PATH", db):
+                payload = app.read_fundamental("MU")
+            self.assertEqual(payload["artifact_statuses"]["revenue_flow"], "partial")
+            self.assertIn("coverage", payload)
+            self.assertEqual(payload["revenue_flow"]["issues"][0]["field"], "operating_income")
+
     def test_read_model_exposes_four_valuation_slots_and_events(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             db = Path(tmp) / "research.db"

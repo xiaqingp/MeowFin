@@ -5,7 +5,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def extract_function(script, name):
+    start = script.index(f"function {name}")
+    next_function = script.find("\nfunction ", start + 1)
+    return script[start:] if next_function < 0 else script[start:next_function]
+
+
 class ResearchUiTests(unittest.TestCase):
+    def test_ui_renders_compiled_artifact_states_without_generation_calls(self):
+        script = (ROOT / "meowfin" / "static" / "app.js").read_text(encoding="utf-8")
+        html = (ROOT / "meowfin" / "static" / "index.html").read_text(encoding="utf-8")
+        css = (ROOT / "meowfin" / "static" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("function renderArtifactStatus", script)
+        self.assertIn("fundamental.revenue_flow.issues", script)
+        self.assertNotIn("/api/jobs/", extract_function(script, "renderSankey"))
+        self.assertIn('id="financialArtifactMeta"', html)
+        self.assertIn("artifact-status.partial", css)
+        self.assertIn("artifact-source", css)
+
     def test_four_valuation_workbench_has_selector_and_detail_surfaces(self):
         html = (ROOT / "meowfin" / "static" / "index.html").read_text(encoding="utf-8")
         script = (ROOT / "meowfin" / "static" / "app.js").read_text(encoding="utf-8")

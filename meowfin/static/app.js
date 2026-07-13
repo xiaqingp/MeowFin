@@ -179,20 +179,31 @@ function renderFiling(fundamental) {
     forceButton.textContent = fundamental.force_allowed === true ? "强制以完整原文生成" : "原文超过强制生成上限";
   }
   $("filingConclusion").textContent = conclusion.conclusion || "尚未生成。";
+  const compiled = fundamental.schema_version === "fundamental-ui-v2";
   const revenue = report.revenue_segments;
   const gross = report.gross_margin_and_moat;
   const opex = report.operating_expenses;
   const cash = report.cash_flow_and_balance_sheet;
+  const flowData = fundamental.revenue_flow?.data || {};
+  const metricData = fundamental.financial_metrics?.data || {};
+  const cashData = fundamental.cash_conversion?.data || {};
   const modules = [
-    ["钱从哪里来", revenue?.streams?.map(item => `${item.name} ${money(item.value)} (${item.percentage_of_total_revenue}%)`).join(" · ") || "-"],
-    ["毛利率与护城河", gross ? `毛利率 ${gross.gross_margin_percent}% · ${gross.explanation}` : "-"],
-    ["运营费用与增长驱动", opex?.items?.map(item => `${item.name} ${money(item.value)} / ${item.percentage_of_revenue}%`).join(" · ") || "-"],
-    ["现金流与负债表", cash ? `OCF ${money(cash.operating_cash_flow)} · CapEx ${money(cash.capex)} · FCF proxy ${money(cash.free_cash_flow_proxy)} · CapEx/OCF ${cash.capex_to_ocf_percent}%` : "-"],
+    ["钱从哪里来", compiled ? (flowData.sources || []).map(item => `${item.name} ${money(item.value)} (${number.format(item.percentage)}%)`).join(" · ") || "数据不足" : revenue?.streams?.map(item => `${item.name} ${money(item.value)} (${item.percentage_of_total_revenue}%)`).join(" · ") || "-"],
+    ["毛利率与护城河", compiled ? (metricData.gross_margin_percent == null ? "数据不足" : `毛利率 ${number.format(metricData.gross_margin_percent)}% · ${gross?.explanation || "由已验证财务事实计算"}`) : gross ? `毛利率 ${gross.gross_margin_percent}% · ${gross.explanation}` : "-"],
+    ["运营费用与增长驱动", compiled ? [["研发", metricData.research_and_development_percent], ["销售与营销", metricData.sales_and_marketing_percent], ["管理费用", metricData.general_and_administrative_percent]].filter(([, value]) => value != null).map(([name, value]) => `${name} / 收入 ${number.format(value)}%`).join(" · ") || "数据不足" : opex?.items?.map(item => `${item.name} ${money(item.value)} / ${item.percentage_of_revenue}%`).join(" · ") || "-"],
+    ["现金流与资本开支", compiled ? `OCF ${money(cashData.operating_cash_flow)} · CapEx ${money(cashData.capex)} · FCF ${money(cashData.free_cash_flow)} · CapEx/OCF ${cashData.capex_to_ocf_percent == null ? "-" : `${number.format(cashData.capex_to_ocf_percent)}%`}` : cash ? `OCF ${money(cash.operating_cash_flow)} · CapEx ${money(cash.capex)} · FCF proxy ${money(cash.free_cash_flow_proxy)} · CapEx/OCF ${cash.capex_to_ocf_percent}%` : "-"],
   ];
   $("filingModules").innerHTML = modules.map(([title, body]) => `<article class="research-card"><h3>${title}</h3><p>${escapeHtml(body)}</p></article>`).join("");
-  renderSankey(fundamental.sankey);
-  const c = fundamental.cash_conversion || {};
-  $("cashConversion").innerHTML = [c.operating_cash_flow, c.capex, c.free_cash_flow_proxy].filter(Boolean).map((item, index) => `<div>${escapeHtml(item.name)} <strong>${money(item.value)}</strong></div>${index < 2 ? "<span>→</span>" : ""}`).join("");
+  const compiler = fundamental.compiler || {};
+  $("financialArtifactMeta").innerHTML = compiled ? `<span>${escapeHtml(compiler.template_id || "unknown template")}</span><span>${escapeHtml(compiler.compiler_version || "unknown compiler")}</span><span>${compiler.repair_attempted ? "已尝试一次修复" : "未触发修复"}</span>` : `<span>历史报告格式</span>`;
+  const revenueIssues = (fundamental.revenue_flow && fundamental.revenue_flow.issues) || [];
+  renderSankey(compiled ? fundamental.revenue_flow : fundamental.sankey);
+  const cashArtifact = compiled ? fundamental.cash_conversion : null;
+  const c = compiled ? cashData : fundamental.cash_conversion || {};
+  const cashItems = compiled
+    ? [["经营现金流", c.operating_cash_flow], ["资本开支", c.capex], ["自由现金流", c.free_cash_flow]]
+    : [c.operating_cash_flow, c.capex, c.free_cash_flow_proxy].filter(Boolean).map(item => [item.name, item.value]);
+  $("cashConversion").innerHTML = `${cashArtifact ? renderArtifactStatus(cashArtifact, "现金转换") : ""}${cashItems.filter(([, value]) => value != null).map(([name, value], index) => `<div>${escapeHtml(name)} <strong>${money(value)}</strong></div>${index < cashItems.length - 1 ? "<span>→</span>" : ""}`).join("")}${revenueIssues.length && !flowData.sources?.length ? `<small>${escapeHtml(revenueIssues.map(issue => issue.field || issue.code).join("、"))}</small>` : ""}`;
   const eco = fundamental.economic_understanding || {};
   const sections = [["利润与资本引擎", eco.profit_and_capital_engines], ["增量经济性", eco.incremental_economics], ["资本配置", eco.capital_allocation], ["投资命题", eco.investment_thesis]];
   $("economicUnderstanding").innerHTML = sections.map(([title, data]) => `<article class="understanding-card"><h3>${title}</h3><p>${escapeHtml(data?.thesis || data?.funding_segment || data?.rd_requirement || data?.assessment || "-")}</p>${data?.thesis_break_conditions ? list(data.thesis_break_conditions) : ""}</article>`).join("");
@@ -202,12 +213,33 @@ function renderRuntimeMetadata(runtime = {}) {
   $("runtimeMetadata").textContent = `生成模型：${runtime.model || "未提供"} · 推理强度：${runtime.model_reasoning_effort || runtime.reasoning_effort || "未提供"}`;
 }
 
+function renderArtifactStatus(artifact, label) {
+  const status = artifact?.status || "missing";
+  const labels = {ready: "完整", partial: "部分可用", missing: "缺失", invalid: "校验失败", conflicted: "来源冲突", not_applicable: "不适用", unsupported_financial_template: "模板待分类"};
+  const issues = (artifact?.issues || []).map(issue => issue.field || issue.code).filter(Boolean);
+  return `<div class="artifact-status ${escapeHtml(status)}"><strong>${escapeHtml(label)} · ${escapeHtml(labels[status] || status)}</strong>${issues.length ? `<small>缺口：${escapeHtml(issues.join("、"))}</small>` : ""}</div>`;
+}
+
+function artifactSourceLink(row) {
+  const url = row?.provenance?.source_url;
+  return url ? `<a class="artifact-source" href="${escapeHtml(url)}" target="_blank" rel="noreferrer">原始来源</a>` : "";
+}
+
 function renderSankey(sankey) {
-  if (!sankey || sankey.status !== "ready") { $("sankey").textContent = sankey?.limitations?.join(" ") || "资金流数据不足。"; return; }
+  if (!sankey) { $("sankey").innerHTML = renderArtifactStatus(null, "收入流"); return; }
+  if (sankey.data) {
+    const data = sankey.data || {};
+    const sources = data.sources || [];
+    const uses = data.uses || [];
+    const node = (row, kind) => `<div class="sankey-node ${kind}" title="${escapeHtml(row.name)} ${money(row.value)}"><span>${escapeHtml(row.name)}${artifactSourceLink(row)}</span><b>${money(row.value)}</b></div>`;
+    const usable = sources.length || uses.length || data.total_revenue != null;
+    $("sankey").innerHTML = `${renderArtifactStatus(sankey, "收入流")}${usable ? `<div class="sankey-column">${sources.map(row => node(row, row.value < 0 ? "adjustment" : "income")).join("") || '<p class="muted">收入拆分缺失</p>'}</div><div class="sankey-total"><span>总收入</span><b>${money(data.total_revenue)}</b>${data.total_provenance?.source_url ? `<a class="artifact-source" href="${escapeHtml(data.total_provenance.source_url)}" target="_blank" rel="noreferrer">SEC 原文</a>` : ""}</div><div class="sankey-column">${uses.map(row => node(row, row.concept === "operating_income" ? "profit" : "cost")).join("") || '<p class="muted">成本与利润拆分缺失</p>'}</div>` : '<p class="artifact-explanation">当前模板没有足够的已验证财务事实来绘制资金流。请查看缺口与来源，而不是用推测值补图。</p>'}`;
+    return;
+  }
+  if (sankey.status !== "ready") { $("sankey").textContent = sankey?.limitations?.join(" ") || "资金流数据不足。"; return; }
   const flows = sankey.flows || [];
   const inbound = flows.filter(flow => flow.target === "Total revenue");
   const outbound = flows.filter(flow => flow.source === "Total revenue");
-  const max = Math.max(...flows.map(flow => Math.abs(flow.value)), 1);
   const node = (name, value, kind) => `<div class="sankey-node ${kind}" title="${escapeHtml(name)} ${money(value)}"><span>${escapeHtml(name)}</span><b>${money(value)}</b></div>`;
   $("sankey").innerHTML = `<div class="sankey-column">${inbound.map(flow => node(flow.source, flow.value, flow.value < 0 ? "adjustment" : "income")).join("")}</div><div class="sankey-total"><span>总收入</span><b>${money(inbound.reduce((sum, item) => sum + item.value, 0))}</b></div><div class="sankey-column">${outbound.map(flow => node(flow.target, flow.value, flow.target.includes("利润") ? "profit" : "cost")).join("")}</div>`;
 }
