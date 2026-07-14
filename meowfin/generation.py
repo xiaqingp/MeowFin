@@ -16,6 +16,21 @@ def find_codex_executable() -> str | None:
     return shutil.which("codex.cmd") or shutil.which("codex")
 
 
+def codex_runtime_metadata(config_text: str | None = None) -> dict:
+    """Expose local Codex configuration for UI display without invoking the CLI."""
+    if config_text is None:
+        path = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
+        try:
+            config_text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            config_text = ""
+    values = {}
+    for key in ("model", "model_reasoning_effort"):
+        match = re.search(rf"^\s*{re.escape(key)}\s*=\s*['\"]([^'\"]+)['\"]", config_text, flags=re.M)
+        values[key] = match.group(1) if match else None
+    return {"model": values["model"] or "未配置", "reasoning_effort": values["model_reasoning_effort"] or "未配置", "executable": find_codex_executable() is not None}
+
+
 def local_cli_path_entries() -> list[str]:
     entries = []
     for path in [
@@ -57,11 +72,10 @@ def parse_json_object(text: str) -> dict | None:
         value = json.loads(cleaned)
     except json.JSONDecodeError:
         start = cleaned.find("{")
-        end = cleaned.rfind("}")
-        if start < 0 or end <= start:
+        if start < 0:
             return None
         try:
-            value = json.loads(cleaned[start:end + 1])
+            value, _ = json.JSONDecoder().raw_decode(cleaned[start:])
         except json.JSONDecodeError:
             return None
     return value if isinstance(value, dict) else None
@@ -74,6 +88,31 @@ def read_text(path: Path) -> str:
         return ""
 
 
+def diagnostic_excerpt(text: str, limit: int) -> str:
+    cleaned = text.strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return "..." + cleaned[-(limit - 3):]
+
+
+def build_codex_command(codex: str, final_path: Path, *, web_search: bool = False) -> list[str]:
+    command = [
+        codex,
+        "exec",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "--color",
+        "never",
+        "--ephemeral",
+        "--output-last-message",
+        str(final_path),
+    ]
+    if web_search:
+        command.extend(["--enable", "standalone_web_search"])
+    return command + ["-"]
+
+
 def run_codex_json_prompt(
     prompt: str,
     *,
@@ -81,30 +120,22 @@ def run_codex_json_prompt(
     project_root: Path,
     popen_session_kwargs,
     label: str = "Codex CLI",
+    web_search: bool = False,
 ) -> dict:
     codex = find_codex_executable()
     if not codex:
         return {"ok": False, "error": "codex executable not found. Run npm install -g @openai/codex and codex login."}
-    with tempfile.TemporaryDirectory(prefix="meowfin-codex-") as tmp:
+    # Windows can briefly retain a handle after a timed-out Codex child exits.
+    # Preserve the actionable timeout result instead of replacing it with a
+    # temporary-directory cleanup exception.
+    with tempfile.TemporaryDirectory(prefix="meowfin-codex-", ignore_cleanup_errors=True) as tmp:
         tmp_path = Path(tmp)
         prompt_path = tmp_path / "prompt.txt"
         final_path = tmp_path / "last-message.txt"
         stdout_path = tmp_path / "stdout.txt"
         stderr_path = tmp_path / "stderr.txt"
         prompt_path.write_text(prompt, encoding="utf-8")
-        cmd = [
-            codex,
-            "exec",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "--color",
-            "never",
-            "--ephemeral",
-            "--output-last-message",
-            str(final_path),
-            "-",
-        ]
+        cmd = build_codex_command(codex, final_path, web_search=web_search)
         try:
             with prompt_path.open("r", encoding="utf-8") as stdin_handle, stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
                 proc = subprocess.run(
@@ -135,4 +166,4 @@ def run_codex_json_prompt(
             reason = f"Codex CLI exited with {proc.returncode}"
         else:
             reason = "Codex CLI returned no final message"
-        return {"ok": False, "error": f"{reason}. stderr={stderr[:800]} stdout={stdout[:400]}"}
+        return {"ok": False, "error": f"{reason}. stderr={diagnostic_excerpt(stderr, 1200)} stdout={diagnostic_excerpt(stdout, 600)}"}

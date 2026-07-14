@@ -650,5 +650,226 @@ def enrich_valuation(val: dict, impact_summary: dict | None = None) -> dict:
     return val
 
 
+# T5 contract implementation.  The earlier functions above are retained for
+# reading old reports, but production valuation is rebound below so that it
+# cannot silently invent assumptions when a quarterly baseline is unavailable.
+def validate_assumptions(assumptions: dict | None, require_dcf_probabilities: bool = True) -> dict:
+    if not isinstance(assumptions, dict) or assumptions.get("status") != "ready":
+        return {"status": "data_insufficient", "limitations": ["没有已验证的季度财报估值假设。"]}
+    claims = {str(item.get("id")) for item in assumptions.get("source_claims", []) if isinstance(item, dict) and item.get("id")}
+    limitations = []
+
+    def claim_ids(value: dict) -> list[str]:
+        ids = value.get("source_claim_ids") if isinstance(value, dict) else None
+        if not isinstance(ids, list) or not ids or any(str(item) not in claims for item in ids):
+            limitations.append("估值假设缺少可验证的财报来源 claim id。")
+            return []
+        return [str(item) for item in ids]
+
+    mos = assumptions.get("required_margin_of_safety")
+    if not isinstance(mos, dict):
+        limitations.append("缺少安全边际假设。")
+    else:
+        ids = claim_ids(mos)
+        ideal = mos.get("ideal_discount")
+        acceptable = mos.get("acceptable_discount")
+        if not isinstance(ideal, (int, float)) or not isinstance(acceptable, (int, float)) or not (0 <= acceptable < ideal < 1):
+            limitations.append("安全边际折扣必须满足 0 <= acceptable < ideal < 1。")
+        else:
+            mos["source_claim_ids"] = ids
+
+    models = assumptions.get("models")
+    if not isinstance(models, dict):
+        limitations.append("缺少估值模型假设。")
+        models = {}
+    applicable = 0
+    for model_id, model in models.items():
+        if not isinstance(model, dict):
+            limitations.append(f"模型 {model_id} 的假设格式无效。")
+            continue
+        if model.get("applicable") is False:
+            continue
+        if model.get("applicable") is not True:
+            limitations.append(f"模型 {model_id} 未明确标记 applicable。")
+            continue
+        applicable += 1
+        claim_ids(model)
+        if model_id in {"conservative_fcf_floor", "eps_multiple"}:
+            multiples = model.get("multiples")
+            if not isinstance(multiples, list) or len(multiples) != 2 or not all(isinstance(x, (int, float)) and x > 0 for x in multiples) or multiples[0] > multiples[1]:
+                limitations.append(f"模型 {model_id} 的倍数区间无效。")
+        if model_id == "owner_earnings":
+            multiples = model.get("multiples")
+            if not isinstance(model.get("maintenance_capex"), (int, float)) or model.get("maintenance_capex") < 0:
+                limitations.append("Owner Earnings 缺少非负 maintenance_capex。")
+            if not isinstance(multiples, list) or len(multiples) != 2 or not all(isinstance(x, (int, float)) and x > 0 for x in multiples) or multiples[0] > multiples[1]:
+                limitations.append("Owner Earnings 倍数区间无效。")
+        if model_id == "multistage_dcf":
+            scenarios = model.get("scenarios")
+            if not isinstance(scenarios, dict) or not {"bear", "base", "bull"}.issubset(scenarios):
+                limitations.append("DCF 必须包含 bear/base/bull 三个情景。")
+            else:
+                probability = 0.0
+                has_probabilities = True
+                for scenario in scenarios.values():
+                    if not isinstance(scenario, dict):
+                        limitations.append("DCF 情景格式无效。")
+                        continue
+                    if isinstance(scenario.get("probability"), (int, float)):
+                        probability += float(scenario["probability"])
+                    else:
+                        has_probabilities = False
+                    required = ["base_cash_flow", "stage1_growth", "stage2_growth", "terminal_growth", "discount_rate"]
+                    if require_dcf_probabilities:
+                        required.append("probability")
+                    if any(not isinstance(scenario.get(key), (int, float)) for key in required):
+                        limitations.append("DCF 情景缺少数值假设。")
+                    elif scenario["base_cash_flow"] <= 0 or scenario["discount_rate"] <= 0 or scenario["discount_rate"] <= scenario["terminal_growth"]:
+                        limitations.append("DCF 现金流、折现率或终值增长假设无效。")
+                if require_dcf_probabilities and (not has_probabilities or abs(probability - 1.0) > 0.001):
+                    limitations.append("DCF 情景概率必须合计为 1。")
+    if applicable == 0:
+        limitations.append("没有可用的估值模型。")
+    return {"status": "ready" if not limitations else "data_insufficient", "limitations": list(dict.fromkeys(limitations))}
+
+
+def _explicit_model(model_id: str, name: str, inputs: dict, model_assumption: dict | None, value_range: list[float] | None, summary: str, formula: str, interpretation: list[str], limitations: list[str], result_value: float | None = None) -> dict:
+    if not isinstance(model_assumption, dict) or model_assumption.get("applicable") is False:
+        return build_model(model_id, name, None, "not_applicable", "该模型未被本季度财报基线标记为适用。", formula, {"assumptions": model_assumption}, interpretation, limitations + ["模型未纳入本次综合估值。"], result_value=None)
+    return build_model(model_id, name, value_range, value_signal(inputs.get("price"), value_range), summary, formula, {**inputs, "assumptions": model_assumption}, interpretation, limitations, result_value=result_value)
+
+
+def _explicit_fcf(inputs: dict, assumption: dict) -> dict:
+    fcf, shares = inputs.get("free_cash_flow"), inputs.get("shares")
+    multiples = assumption.get("multiples") if isinstance(assumption, dict) else None
+    result = model_range([fcf / shares * float(m) for m in multiples] if fcf and shares and multiples else None)
+    return _explicit_model("conservative_fcf_floor", "Conservative FCF Floor", inputs, assumption, result, "用财报基线明确给出的 FCF 倍数估算现金流地板。", "current FCF per share * sourced multiple range", ["这是压力测试地板，不是默认合理价值。"], ["不区分增长性资本开支与维护性资本开支。"])
+
+
+def _explicit_owner(inputs: dict, assumption: dict) -> dict:
+    ocf, maintenance, shares = inputs.get("operating_cash_flow"), assumption.get("maintenance_capex") if isinstance(assumption, dict) else None, inputs.get("shares")
+    multiples = assumption.get("multiples") if isinstance(assumption, dict) else None
+    owner = ocf - maintenance if isinstance(ocf, (int, float)) and isinstance(maintenance, (int, float)) else None
+    result = model_range([owner / shares * float(m) for m in multiples] if owner and owner > 0 and shares and multiples else None)
+    extra = {"owner_earnings": owner, "reported_capex": inputs.get("capex"), "maintenance_capex": maintenance, "ev_to_ebitda": inputs.get("ev_to_ebitda")}
+    model = _explicit_model("owner_earnings", "Owner Earnings / Buffett-style", {**inputs, **extra}, assumption, result, "经营现金流扣除财报基线定义的维护性资本开支，估算可分配现金流。", "(operating cash flow - sourced maintenance capex) * sourced multiple", ["比 EBITDA 更接近股东可获得的现金。"], ["维护性资本开支必须由财报基线解释，不能用隐藏比例替代。"])
+    model["calculation"]["inputs"].update(extra)
+    return model
+
+
+def _explicit_dcf(inputs: dict, assumption: dict, include_probabilities: bool = False) -> tuple[dict, dict]:
+    scenarios = assumption.get("scenarios") if isinstance(assumption, dict) else {}
+    scenario_dcf = {}
+    for label in ("bear", "base", "bull"):
+        item = scenarios.get(label) if isinstance(scenarios, dict) else None
+        value = dcf_value(item["base_cash_flow"], item["stage1_growth"], item["stage2_growth"], item["terminal_growth"], item["discount_rate"]) if isinstance(item, dict) else None
+        per_share = value / inputs["shares"] if value is not None and inputs.get("shares") not in (None, 0) else None
+        scenario_dcf[label] = {"value": value, "per_share": None if per_share is None else round(per_share, 2), "assumptions": item}
+    values = [item.get("per_share") for item in scenario_dcf.values()]
+    probabilities_ready = all(isinstance((scenarios.get(label) or {}).get("probability"), (int, float)) for label in scenario_dcf)
+    weighted = None
+    if include_probabilities and probabilities_ready:
+        weighted = sum(scenario_dcf[label]["per_share"] * scenarios[label]["probability"] for label in scenario_dcf if scenario_dcf[label].get("per_share") is not None)
+    scenario_dcf["probability_weighted_value"] = None if weighted is None else round(weighted, 2)
+    summary = "使用季度财报基线明确提供的现金流、增长和折现率情景。"
+    if include_probabilities:
+        summary = "使用季度财报基线明确提供的现金流、增长、折现率和概率情景。"
+    model = _explicit_model("multistage_dcf", "Multi-stage DCF / Damodaran-style", inputs, assumption, model_range(values), summary, "PV of sourced bear/base/bull cash-flow scenarios", ["用于检查当前价格需要哪些经营假设支持。"], ["对折现率和终值增长高度敏感。"], result_value=weighted)
+    model["calculation"]["inputs"] = {"scenario_dcf": scenario_dcf}
+    return model, scenario_dcf
+
+
+def _explicit_eps(inputs: dict, assumption: dict) -> dict:
+    eps, multiples = inputs.get("eps"), assumption.get("multiples") if isinstance(assumption, dict) else None
+    result = model_range([eps * float(m) for m in multiples] if eps and eps > 0 and multiples else None)
+    return _explicit_model("eps_multiple", "EPS Multiple Sanity Check", inputs, assumption, result, "用财报基线认可的 EPS 倍数做盈利估值交叉检查。", "diluted EPS * sourced multiple range", ["EPS 是盈利口径，不等于现金流。"], ["盈利周期性或利润率下降会使该模型偏高。"])
+
+
+def _explicit_relative(inputs: dict, assumption: dict) -> dict:
+    if not isinstance(assumption, dict) or assumption.get("applicable") is False:
+        return _explicit_model("relative_valuation", "Relative Valuation", inputs, assumption, None, "相对估值未纳入。", "sourced current ratios", [], ["本季度基线未标记相对估值适用。"])
+    market_cap, revenue = inputs.get("market_cap"), inputs.get("revenue")
+    equity, fcf = inputs.get("equity"), inputs.get("free_cash_flow")
+    enterprise_value = inputs.get("enterprise_value")
+    multiples = {
+        "fy_pe": ratio(market_cap, inputs.get("net_income")),
+        "ttm_pe": inputs.get("trailing_pe"),
+        "forward_pe": inputs.get("forward_pe"),
+        "ev_to_ebitda": inputs.get("ev_to_ebitda"),
+        "ev_to_sales": ratio(enterprise_value, revenue),
+        "ps": ratio(market_cap, revenue),
+        "pb": ratio(market_cap, equity),
+        "fcf_yield_pct": pct(ratio(fcf, market_cap)),
+    }
+    thresholds = assumption.get("fcf_yield_thresholds")
+    signal, summary = "unknown", "相对估值数据不足。"
+    if isinstance(thresholds, list) and len(thresholds) == 2 and multiples["fcf_yield_pct"] is not None:
+        attractive, neutral = float(thresholds[0]), float(thresholds[1])
+        # Assumptions may arrive as decimal yields (0.04) while displayed
+        # current FCF yield is a percentage (4.0). Normalize at the boundary.
+        if max(abs(attractive), abs(neutral)) <= 1:
+            attractive, neutral = attractive * 100, neutral * 100
+        if attractive < neutral:
+            attractive, neutral = neutral, attractive
+        if multiples["fcf_yield_pct"] >= attractive:
+            signal, summary = "bullish", "现金流收益率达到财报基线定义的吸引力阈值。"
+        elif multiples["fcf_yield_pct"] >= neutral:
+            signal, summary = "neutral", "现金流收益率处于财报基线定义的中间区间。"
+        else:
+            signal, summary = "bearish", "现金流收益率低于财报基线定义的吸引力阈值。"
+    result = build_model("relative_valuation", "Relative Valuation", None, signal, summary, "Sourced FY/TTM/Forward PE, EV/EBITDA, EV/Sales, P/S, P/B and FCF yield", {**multiples, "enterprise_value": enterprise_value, "assumptions": assumption}, ["用于检查综合估值是否明显偏离当前经营数据。"], ["同行选择和市场整体估值会影响判断。", "相对估值不能替代 Owner Earnings。"])
+    return result
+
+
+def derive_price_zones(price: float | None, fair: list[float] | None, required_margin_of_safety: dict | None) -> tuple[list[dict], str, str, str]:
+    if not fair or not isinstance(required_margin_of_safety, dict):
+        return [], "data_insufficient", "数据不足", "估值数据不足，不能可靠判断安全边际。"
+    ideal_discount = required_margin_of_safety.get("ideal_discount")
+    acceptable_discount = required_margin_of_safety.get("acceptable_discount")
+    if not isinstance(ideal_discount, (int, float)) or not isinstance(acceptable_discount, (int, float)) or not (0 <= acceptable_discount < ideal_discount < 1):
+        return [], "data_insufficient", "数据不足", "安全边际假设未通过验证。"
+    ideal_high = round(fair[0] * (1 - ideal_discount), 2)
+    acceptable_high = round(fair[0] * (1 - acceptable_discount), 2)
+    zones = [
+        {"id": "clear_buy_research_zone", "range": [None, ideal_high], "label": "明确买入研究区", "action": "满足财报基线要求的理想安全边际。"},
+        {"id": "value_watch_zone", "range": [ideal_high, acceptable_high], "label": "接近买入区", "action": "安全边际仍存在，但低于理想区。"},
+        {"id": "fair_value_zone", "range": [acceptable_high, fair[1]], "label": "合理但安全边际变薄", "action": "更适合观察，不适合追高。"},
+        {"id": "overvalued_do_not_chase", "range": [fair[1], None], "label": "偏贵/不追高", "action": "高于正常化合理价值。"},
+    ]
+    if price is None:
+        return zones, "price_unavailable", "价格不可用", "当前价格不可用，无法判断价格位置。"
+    if price <= ideal_high:
+        return zones, "buy_zone", "进入买入研究区", "当前价格达到财报基线要求的理想安全边际。"
+    if price <= acceptable_high:
+        return zones, "near_buy_zone", "接近买入区", "当前价格接近可接受买入价。"
+    if price <= fair[1]:
+        return zones, "watchlist", "合理区间内", "当前价格进入合理价值区间，但安全边际不厚。"
+    return zones, "overvalued", "偏贵/不追高", "当前价格高于正常化合理价值。"
+
+
+def valuation_from_inputs(inputs: dict, assumptions: dict | None, valuation_kind: str = "1a") -> dict:
+    checked = validate_assumptions(assumptions, require_dcf_probabilities=False)
+    if checked["status"] != "ready":
+        return {"current_price": inputs.get("price"), "value_status": "data_insufficient", "status_code": "data_insufficient", "status": "数据不足", "status_label": "数据不足", "headline": "估值数据不足，不能可靠判断安全边际。", "conclusion": "估值数据不足，不能可靠判断安全边际。", "why": checked["limitations"], "valuation_models": [], "valuation_methods": [], "price_zones": [], "limitations": checked["limitations"], "assumption_source": "quarterly_fundamental_baseline_required"}
+    models = []
+    models.append(_explicit_fcf(inputs, assumptions["models"].get("conservative_fcf_floor")))
+    models.append(_explicit_owner(inputs, assumptions["models"].get("owner_earnings")))
+    dcf_model, scenario_dcf = _explicit_dcf(inputs, assumptions["models"].get("multistage_dcf"), include_probabilities=False) if assumptions["models"].get("multistage_dcf", {}).get("applicable") else (_explicit_model("multistage_dcf", "Multi-stage DCF / Damodaran-style", inputs, assumptions["models"].get("multistage_dcf"), None, "DCF 未纳入。", "sourced DCF assumptions", [], ["本季度基线未标记 DCF 适用。"]), {})
+    models.append(dcf_model)
+    models.append(_explicit_eps(inputs, assumptions["models"].get("eps_multiple")))
+    models.append(_explicit_relative(inputs, assumptions["models"].get("relative_valuation")))
+    ranges = synthesize_valuation_ranges(models, scenario_dcf)
+    fair = ranges.get("normalized_fair_value_range")
+    zones, code, label, summary = derive_price_zones(inputs.get("price"), fair, assumptions.get("required_margin_of_safety"))
+    ideal = [None, zones[0]["range"][1]] if zones else None
+    acceptable = [zones[0]["range"][1], zones[1]["range"][1]] if len(zones) > 1 else None
+    why = ["综合结果只使用季度财报基线中带来源的模型假设。", f"当前价格位置：{summary}"]
+    return {"current_price": inputs.get("price"), **ranges, "fair_value_range": fair, "ideal_buy_range": ideal, "acceptable_buy_range": acceptable, "status": label, "status_code": code, "status_label": label, "value_status": code, "headline": f"正常化合理价值区间为 {format_range_text(fair)}；当前结论是：{label}。", "conclusion": f"正常化合理价值区间为 {format_range_text(fair)}；当前结论是：{label}。", "why": why, "final_judgment": {"decision": label, "why": why}, "price_position": {"zone": code, "summary": summary}, "price_zones": zones, "scenario_dcf": scenario_dcf, "valuation_models": models, "valuation_methods": [{"name": m["name"], "value": m.get("result_value"), "range": m.get("result_range"), "formula": m["calculation"]["formula"], "inputs": m["calculation"]["inputs"]} for m in models], "assumption_source": "quarterly_fundamental_baseline", "valuation_kind": valuation_kind, "limitations": []}
+
+
+def valuation(quote: dict, fin: dict, assumptions: dict | None = None) -> dict:
+    return valuation_from_inputs(valuation_inputs(quote, fin), assumptions, valuation_kind="1a")
+
+
 
 

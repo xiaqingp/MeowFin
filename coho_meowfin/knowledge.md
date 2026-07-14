@@ -1,5 +1,12 @@
 # Knowledge
 
+## 2026-07-14 - GitHub publication layout
+
+- Fact: The canonical remote is `https://github.com/xiaqingp/MeowFin.git`; rewritten MeowFin is published on `main`, while the pre-rewrite repository history is retained on `legacy-daily-stock-analysis`.
+- Scope: Repository publication and recovery.
+- Source: Local/remote ancestry audit performed before the 2026-07-14 migration.
+- Usage: Never force-update `main` until the legacy branch exists remotely and points to the previous remote `main` commit.
+
 ## 2026-07-08 - Project location
 
 - Fact: The repo root is `C:\Users\surreal\Documents\Finance`.

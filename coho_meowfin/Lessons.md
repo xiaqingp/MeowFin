@@ -1,5 +1,13 @@
 # Lessons
 
+## 2026-07-14 - Git remote continuity
+
+- Issue: The rewritten MeowFin repository accumulated local commits without an `origin`, so completed work was not present on GitHub.
+- Cause: `C:\Users\surreal\Documents\Finance` was initialized as a new Git history on 2026-07-09 while the GitHub repository still contained the legacy daily-stock-analysis history.
+- Fix: Preserve the legacy remote `main` as `legacy-daily-stock-analysis`, commit the complete rewritten worktree, and publish the rewritten history as `main`.
+- Prevention: Before the first delivery commit in a replacement repository, verify `git remote -v`, fetch the remote, and confirm ancestry or document the intentional history replacement.
+- Affected docs: `coho_meowfin/knowledge.md`.
+
 ## 2026-07-08 - Product direction
 
 - Issue: Early versions leaned too much on K-line/trading concepts and underweighted valuation, business quality, and margin of safety.
